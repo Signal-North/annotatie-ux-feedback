@@ -24,10 +24,11 @@ locals {
   protected_roles  = "arn:${local.partition}:iam::${local.account_id}:role/${local.name}-gh-*"
   app_role_pattern = "arn:${local.partition}:iam::${local.account_id}:role/${local.name}-*"
   # Data the CI roles must never read: snapshots, tables, signing keys.
-  snapshot_objects = "arn:${local.partition}:s3:::${local.name}-snapshots-*/*"
-  data_tables      = "arn:${local.partition}:dynamodb:*:${local.account_id}:table/${local.name}-*"
-  secret_params    = "arn:${local.partition}:ssm:*:${local.account_id}:parameter/${local.name}/auth/*"
-  site_zone_arn    = "arn:${local.partition}:route53:::hostedzone/${data.aws_route53_zone.site.zone_id}"
+  snapshot_objects    = "arn:${local.partition}:s3:::${local.name}-snapshots-*/*"
+  data_tables         = "arn:${local.partition}:dynamodb:*:${local.account_id}:table/${local.name}-*"
+  secret_params       = "arn:${local.partition}:ssm:*:${local.account_id}:parameter/${local.name}/auth/*"
+  cf_token_param      = "arn:${local.partition}:ssm:${var.aws_region}:${local.account_id}:parameter${var.cloudflare_token_parameter}"
+  cf_read_token_param = "arn:${local.partition}:ssm:${var.aws_region}:${local.account_id}:parameter${var.cloudflare_read_token_parameter}"
 }
 
 data "aws_iam_policy_document" "trust_plan" {
@@ -85,6 +86,21 @@ data "aws_iam_policy_document" "state_access" {
   }
 }
 
+# PR plans get a read-only Cloudflare token; only deploys get the DNS-edit token.
+data "aws_iam_policy_document" "cf_read_token" {
+  statement {
+    actions   = ["ssm:GetParameter"]
+    resources = [local.cf_read_token_param]
+  }
+}
+
+data "aws_iam_policy_document" "cf_edit_token" {
+  statement {
+    actions   = ["ssm:GetParameter"]
+    resources = [local.cf_token_param]
+  }
+}
+
 data "aws_iam_policy_document" "deny_data" {
   statement {
     sid       = "NoSnapshotReads"
@@ -122,6 +138,27 @@ resource "aws_iam_role_policy" "plan_state" {
   name   = "state"
   role   = aws_iam_role.plan.id
   policy = data.aws_iam_policy_document.state_access.json
+}
+
+resource "aws_iam_role_policy" "plan_cf" {
+  name   = "cloudflare-read-token"
+  role   = aws_iam_role.plan.id
+  policy = data.aws_iam_policy_document.cf_read_token.json
+}
+
+# ReadOnlyAccess includes ssm:GetParameter; make sure PRs can't read the DNS-edit token.
+data "aws_iam_policy_document" "plan_no_edit_token" {
+  statement {
+    effect    = "Deny"
+    actions   = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParameterHistory"]
+    resources = [local.cf_token_param]
+  }
+}
+
+resource "aws_iam_role_policy" "plan_no_edit_token" {
+  name   = "deny-cloudflare-edit-token"
+  role   = aws_iam_role.plan.id
+  policy = data.aws_iam_policy_document.plan_no_edit_token.json
 }
 
 resource "aws_iam_role_policy" "plan_deny_data" {
@@ -167,28 +204,8 @@ data "aws_iam_policy_document" "deploy" {
       "dynamodb:Describe*", "dynamodb:List*", "s3:ListAllMyBuckets", "cloudwatch:Describe*", "cloudwatch:List*",
       "sns:Get*", "sns:List*", "scheduler:Get*", "scheduler:List*", "iam:Get*", "iam:List*", "ssm:DescribeParameters",
       "sts:GetCallerIdentity", "budgets:View*", "tag:GetResources",
-      "route53:GetHostedZone", "route53:ListHostedZones", "route53:ListHostedZonesByName",
-      "route53:ListResourceRecordSets", "route53:GetChange", "route53:ListTagsForResource",
     ]
     resources = ["*"]
-  }
-
-  # DNS: only the platform's own A-alias, in the one existing zone. The zone and its other records
-  # (which other services own) cannot be changed.
-  statement {
-    sid       = "SiteRecordOnly"
-    actions   = ["route53:ChangeResourceRecordSets"]
-    resources = [local.site_zone_arn]
-    condition {
-      test     = "ForAllValues:StringEquals"
-      variable = "route53:ChangeResourceRecordSetsNormalizedRecordNames"
-      values   = [local.site_record_name]
-    }
-    condition {
-      test     = "ForAllValues:StringEquals"
-      variable = "route53:ChangeResourceRecordSetsRecordTypes"
-      values   = ["A"]
-    }
   }
 
   statement {
@@ -201,10 +218,9 @@ data "aws_iam_policy_document" "deploy" {
     actions   = ["lambda:CreateFunction", "lambda:TagResource", "lambda:UntagResource"]
     resources = ["*"]
   }
-  # ACM is read only (above): the certificate is an existing one, looked up, never created.
   statement {
-    sid       = "ApiGatewayCloudFront"
-    actions   = ["apigateway:*", "cloudfront:*"]
+    sid       = "ApiGatewayCloudFrontAcm"
+    actions   = ["apigateway:*", "cloudfront:*", "acm:*"]
     resources = ["*"]
   }
   statement {
@@ -304,6 +320,12 @@ resource "aws_iam_role_policy" "deploy_state" {
   name   = "state"
   role   = aws_iam_role.deploy.id
   policy = data.aws_iam_policy_document.state_access.json
+}
+
+resource "aws_iam_role_policy" "deploy_cf" {
+  name   = "cloudflare-edit-token"
+  role   = aws_iam_role.deploy.id
+  policy = data.aws_iam_policy_document.cf_edit_token.json
 }
 
 resource "aws_iam_role_policy" "deploy_deny_data" {
