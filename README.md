@@ -19,7 +19,7 @@ cost guard that fails any plan adding a resource with a fixed monthly fee.
 | `bin/toolbox`, `tools/toolbox` | Runs `tofu`, `gh` and `aws` in Docker, so none of them is installed locally |
 | `infra/bootstrap` | Run **once, locally**: state bucket, GitHub OIDC, CI roles, the GitHub repo, environment and variables, budget |
 | `infra/live` | Applied by CI on every merge to `main` |
-| `infra/modules` | `edge` (ACM + Cloudflare DNS), `static`, `api`, `cdn`, `observability` |
+| `infra/modules` | `edge-aws` (this fork: Route 53 DNS, ACM, WAF web ACL), `static`, `api`, `cdn`, `observability`; upstream's `edge` (Cloudflare) is not used here |
 
 ## Develop
 
@@ -29,13 +29,15 @@ npm ci && npm run typecheck && npm test && npm run build
 
 ## Secrets: where each one lives
 
-**GitHub holds none.** AWS access is by OIDC. The workflows read the Cloudflare tokens from SSM with their
-AWS role. PR plans get a read-only token; only deploys from `main` get the DNS-edit token.
+**GitHub holds none.** AWS access is by OIDC, and DNS is Route 53 in the same account, so there is no DNS
+token at all. The one generated secret, the CloudFront origin header that the API Lambdas check, is made
+by OpenTofu (`random_password`), never written to a file, and lives only in the encrypted, private state
+bucket and the CloudFront and Lambda configuration.
 
 ## One-time setup (about 15 minutes)
 
-You need Docker, an AWS profile that is an admin **of the target account**, and `consulteasy.co.uk` on
-Cloudflare's nameservers. Nothing else is installed: `bin/toolbox` runs OpenTofu 1.10.10 (the CI version),
+You need Docker, an AWS profile that is an admin **of the target account**, and a **public Route 53 hosted
+zone in that account** for the domain the hostname sits in (e.g. `example.com` for `annotatie.example.com`). Nothing else is installed: `bin/toolbox` runs OpenTofu 1.10.10 (the CI version),
 the GitHub CLI and the AWS CLI in a container, from the folder you are in. Run it from Git Bash on Windows.
 It mounts your `~/.aws`; the GitHub login stays in the Docker volume `annotatie-gh`. Set the profile first:
 
@@ -51,25 +53,18 @@ bin/toolbox aws sts get-caller-identity
 bin/toolbox gh auth login
 ```
 
-**1. Two Cloudflare API tokens** (Cloudflare → My Profile → API Tokens → Create custom token), both
-limited to the zone `consulteasy.co.uk`:
-- *annotatie-deploy*: Zone → DNS → **Edit**, Zone → Zone → Read
-- *annotatie-plan*: Zone → DNS → **Read**, Zone → Zone → Read
-
-**2. Put them in SSM** (in the target account and region; never in a file):
+**1. Check the hosted zone** is there (public, in this account):
 
 ```bash
-bin/toolbox aws ssm put-parameter --name /annotatie/cloudflare/api-token --type SecureString --value "<deploy token>"
+bin/toolbox aws route53 list-hosted-zones-by-name --dns-name example.com --max-items 1
 ```
 
-```bash
-bin/toolbox aws ssm put-parameter --name /annotatie/cloudflare/api-token-read --type SecureString --value "<plan token>"
-```
+**2.** (No DNS tokens: Route 53 is reached with the deploy role itself.)
 
 **3. Bootstrap** (creates the GitHub repo too):
 
 ```bash
-cd infra/bootstrap && cp bootstrap.example.tfvars bootstrap.tfvars   # fill in account id, GitHub owner, email
+cd infra/bootstrap && cp bootstrap.example.tfvars bootstrap.tfvars   # fill in account id, GitHub owner, email, zone, hostname
 ```
 
 The state bucket does not exist yet, so the first apply keeps its state locally. The git-ignored
@@ -101,7 +96,11 @@ git remote add origin git@github.com:<owner>/annotatie.git && git push -u origin
 ```
 
 **6. Confirm** the AWS Budget and SNS alarm emails (one click each), then open
-`https://annotatie.consulteasy.co.uk/board/`. It shows the deployed commit.
+`https://<domain_name>/board/`. It shows the deployed commit.
+
+**7. Flat-rate plan (optional, console).** In CloudFront → the `annotatie` distribution → Pricing plan,
+choose the **Free** plan and keep the existing web ACL `annotatie-edge`. The plan bundles WAF and DDoS
+protection, so the web ACL costs nothing; without it the ACL is about $7/month (docs/cost-register.md §6).
 
 ## Deploy your own copy
 
@@ -110,14 +109,14 @@ variables that the bootstrap writes, so a fork deploys to your own infrastructur
 
 1. Fork this repository. Until step 3 is done, `deploy` only prints a notice and the CI `infra` plan is
    skipped; nothing tries to reach AWS.
-2. Follow **One-time setup** above against your own AWS account and Cloudflare zone. In `bootstrap.tfvars`
+2. Follow **One-time setup** above against your own AWS account and Route 53 zone. In `bootstrap.tfvars`
    also set:
    ```hcl
    github_owner       = "<your GitHub user or org>"
    github_repo        = "<your fork's name>"
    create_github_repo = false                     # the fork already exists
    domain_name        = "feedback.example.com"
-   cloudflare_zone    = "example.com"
+   route53_zone       = "example.com"
    ```
    The bootstrap trusts only your fork for OIDC and writes its Actions variables (`AWS_ACCOUNT_ID`,
    `AWS_REGION`, `DOMAIN_NAME`, …).

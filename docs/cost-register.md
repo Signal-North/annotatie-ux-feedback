@@ -102,6 +102,16 @@ variable (`cloudflare_proxied = true`) later, if you see abuse that API Gateway 
 **"Cloudflare for everything"** (Workers + D1 + R2 instead of AWS) would also be about $0. It would mean
 dropping your AWS target and rewriting the hosting design, so it isn't proposed. Say if you want it costed.
 
+## 6. Signal North fork: all AWS (D-679)
+
+The Signal-North fork uses no Cloudflare. The hostname's zone is an existing Route 53 hosted zone in the
+deploy account (not created here, so C-3 is the zone owner's existing cost), and C-6 is **used**: one WAF
+web ACL (`annotatie-edge`, AWS common rule set + a per-IP rate rule, logging off) on the one distribution.
+The workflows pass `--allow aws_wafv2_web_acl` to the cost guard. The account owner puts the distribution
+on the CloudFront flat-rate **Free** plan, which bundles WAF and DDoS protection at $0 (up to 5 WAF rules;
+this ACL has 2); without the plan the ACL costs about $7/month (C-6). The origin lock is built: CloudFront
+sends a secret `x-origin-verify` header and the API, auth and MCP Lambdas refuse requests without it.
+
 Sources: [AWS KMS pricing](https://aws.amazon.com/kms/pricing/), [CloudFront pricing and flat-rate plans](https://aws.amazon.com/cloudfront/pricing/),
 [flat-rate plans announcement](https://aws.amazon.com/about-aws/whats-new/2025/11/aws-flat-rate-pricing-plans),
 [CloudFront OAC with Lambda function URLs](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-lambda.html),
