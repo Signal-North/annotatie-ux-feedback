@@ -242,6 +242,17 @@ module "cdn" {
   origin_secret              = random_password.origin.result
 }
 
+# CloudFront flat-rate Free plan for the one distribution and its web ACL (fork, D-679/D-680). Off by default:
+# an account has at most three Free plans, and a subscribed distribution can neither drop its web ACL nor be
+# deleted until the plan is cancelled. FREE activates at once; approval_mode is left unset (provider #50494).
+resource "aws_pricingplanmanager_subscription" "cdn" {
+  count         = var.cloudfront_free_plan ? 1 : 0
+  provider      = aws.us_east_1
+  plan_family   = "CloudFront"
+  plan_tier     = "FREE"
+  resource_arns = [module.cdn.distribution_arn, module.edge.web_acl_arn]
+}
+
 # Let only this distribution read the static bucket (OAC).
 data "aws_iam_policy_document" "static_read" {
   statement {

@@ -24,6 +24,12 @@ variable "waf_rate_limit_per_5min" {
   }
 }
 
+variable "cloudfront_free_plan" {
+  description = "Subscribe the distribution and its web ACL to the CloudFront flat-rate Free plan. Off until the account owner confirms a Free plan is available (3 per account) and the distribution fits it."
+  type        = bool
+  default     = false
+}
+
 variable "waf_common_rules_count_only" {
   description = "Rules of AWSManagedRulesCommonRuleSet that only count instead of block. SizeRestrictions_BODY would block any body over 8 KB (long feedback, MCP replies); the app validates sizes itself."
   type        = list(string)

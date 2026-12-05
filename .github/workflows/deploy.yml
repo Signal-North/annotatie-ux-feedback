@@ -75,6 +75,7 @@ jobs:
             -var "aws_region=${{ vars.AWS_REGION }}" \
             -var "domain_name=${{ vars.DOMAIN_NAME }}" \
             -var "route53_zone=${{ vars.ROUTE53_ZONE }}" \
+            -var "cloudfront_free_plan=${{ vars.CLOUDFRONT_FREE_PLAN || 'false' }}" \
             -var "build_sha=${{ github.sha }}" \
             -var "alarm_email=${{ vars.ALARM_EMAIL }}"
           tofu show -json tfplan > plan.json
