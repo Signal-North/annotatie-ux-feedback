@@ -98,9 +98,10 @@ git remote add origin git@github.com:<owner>/annotatie.git && git push -u origin
 **6. Confirm** the AWS Budget and SNS alarm emails (one click each), then open
 `https://<domain_name>/board/`. It shows the deployed commit.
 
-**7. Flat-rate plan (optional, console).** In CloudFront → the `annotatie` distribution → Pricing plan,
-choose the **Free** plan and keep the existing web ACL `annotatie-edge`. The plan bundles WAF and DDoS
-protection, so the web ACL costs nothing; without it the ACL is about $7/month (docs/cost-register.md §6).
+**7. Flat-rate plan (optional).** Set the repository variable `CLOUDFRONT_FREE_PLAN = true` and merge to
+deploy: the live root subscribes the distribution and the web ACL `annotatie-edge` to CloudFront's flat-rate
+**Free** plan (`aws_pricingplanmanager_subscription`). Read docs/cost-register.md §6 first: the plan's limits
+and the distribution's current features do not yet match. Without the plan the web ACL is about $7/month.
 
 ## Deploy your own copy
 

@@ -107,10 +107,14 @@ dropping your AWS target and rewriting the hosting design, so it isn't proposed.
 The Signal-North fork uses no Cloudflare. The hostname's zone is an existing Route 53 hosted zone in the
 deploy account (not created here, so C-3 is the zone owner's existing cost), and C-6 is **used**: one WAF
 web ACL (`annotatie-edge`, AWS common rule set + a per-IP rate rule, logging off) on the one distribution.
-The workflows pass `--allow aws_wafv2_web_acl` to the cost guard. The account owner puts the distribution
-on the CloudFront flat-rate **Free** plan, which bundles WAF and DDoS protection at $0 (up to 5 WAF rules;
-this ACL has 2); without the plan the ACL costs about $7/month (C-6). The origin lock is built: CloudFront
-sends a secret `x-origin-verify` header and the API, auth and MCP Lambdas refuse requests without it.
+The workflows pass `--allow aws_wafv2_web_acl` to the cost guard. Without a flat-rate plan the ACL costs
+about $7/month (C-6). The CloudFront flat-rate **Free** plan bundles WAF and DDoS protection at $0; the live
+root subscribes the distribution and its web ACL to it when `cloudfront_free_plan = true` (repository variable
+`CLOUDFRONT_FREE_PLAN`), off by default. Before switching it on: an account holds at most three Free plans,
+and as documented the Free plan allows only AWS-managed response-headers policies (this distribution uses two
+custom ones, `annotatie-static` with the portal's CSP and `annotatie-sdk` with CORS) and five cache behaviours
+(this distribution has seven). The origin lock is built: CloudFront sends a secret `x-origin-verify` header and
+the API, auth and MCP Lambdas refuse requests without it.
 
 Sources: [AWS KMS pricing](https://aws.amazon.com/kms/pricing/), [CloudFront pricing and flat-rate plans](https://aws.amazon.com/cloudfront/pricing/),
 [flat-rate plans announcement](https://aws.amazon.com/about-aws/whats-new/2025/11/aws-flat-rate-pricing-plans),
