@@ -9,19 +9,25 @@ variable "domain_name" {
   default     = "annotatie.consulteasy.co.uk"
 }
 
-variable "cloudflare_zone" {
-  type    = string
-  default = "consulteasy.co.uk"
+variable "route53_zone" {
+  description = "The existing public Route 53 hosted zone (in this account) that holds domain_name."
+  type        = string
 }
 
-variable "cloudflare_proxied" {
-  description = "Put Cloudflare's proxy in front (cost-register.md §5, option B). Needs the origin lock first; keep false."
-  type        = bool
-  default     = false
+variable "waf_rate_limit_per_5min" {
+  description = "WAF: requests one IP may make in any 5 minutes before it is blocked (AWS minimum 10)."
+  type        = number
+  default     = 150
   validation {
-    condition     = var.cloudflare_proxied == false
-    error_message = "Proxy mode needs the origin-lock work (cost-register.md §5) before it can be turned on."
+    condition     = var.waf_rate_limit_per_5min >= 10
+    error_message = "AWS WAF rate-based rules need a limit of at least 10."
   }
+}
+
+variable "waf_common_rules_count_only" {
+  description = "Rules of AWSManagedRulesCommonRuleSet that only count instead of block. SizeRestrictions_BODY would block any body over 8 KB (long feedback, MCP replies); the app validates sizes itself."
+  type        = list(string)
+  default     = ["SizeRestrictions_BODY"]
 }
 
 variable "build_sha" {

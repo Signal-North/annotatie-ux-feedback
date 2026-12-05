@@ -6,9 +6,9 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 5.80"
     }
-    cloudflare = {
-      source  = "cloudflare/cloudflare"
-      version = "~> 5.0"
+    random = {
+      source  = "hashicorp/random"
+      version = "~> 3.6"
     }
     archive = {
       source  = "hashicorp/archive"
@@ -39,7 +39,7 @@ provider "aws" {
   }
 }
 
-# CloudFront certificates must live in us-east-1.
+# CloudFront certificates and CLOUDFRONT-scope WAF web ACLs must live in us-east-1.
 provider "aws" {
   alias  = "us_east_1"
   region = "us-east-1"
@@ -47,6 +47,3 @@ provider "aws" {
     tags = local.tags
   }
 }
-
-# Token from CLOUDFLARE_API_TOKEN, which the workflow reads from SSM (never a GitHub secret).
-provider "cloudflare" {}
