@@ -65,20 +65,11 @@ variable "domain_name" {
   default     = "annotatie.consulteasy.co.uk"
 }
 
-variable "cloudflare_zone" {
-  description = "The Cloudflare zone that holds domain_name."
+variable "route53_zone" {
+  description = "The existing public Route 53 hosted zone (in this account) that holds domain_name."
   type        = string
-  default     = "consulteasy.co.uk"
-}
-
-variable "cloudflare_token_parameter" {
-  description = "SSM SecureString holding the Cloudflare API token (DNS Edit on the zone). You put it there by CLI; OpenTofu never sees its value."
-  type        = string
-  default     = "/annotatie/cloudflare/api-token"
-}
-
-variable "cloudflare_read_token_parameter" {
-  description = "SSM SecureString holding a read-only Cloudflare token (Zone Read + DNS Read), used by PR plans."
-  type        = string
-  default     = "/annotatie/cloudflare/api-token-read"
+  validation {
+    condition     = endswith(var.domain_name, ".${var.route53_zone}")
+    error_message = "domain_name must be a name inside route53_zone."
+  }
 }

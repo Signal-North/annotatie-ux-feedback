@@ -24,11 +24,12 @@ locals {
   protected_roles  = "arn:${local.partition}:iam::${local.account_id}:role/${local.name}-gh-*"
   app_role_pattern = "arn:${local.partition}:iam::${local.account_id}:role/${local.name}-*"
   # Data the CI roles must never read: snapshots, tables, signing keys.
-  snapshot_objects    = "arn:${local.partition}:s3:::${local.name}-snapshots-*/*"
-  data_tables         = "arn:${local.partition}:dynamodb:*:${local.account_id}:table/${local.name}-*"
-  secret_params       = "arn:${local.partition}:ssm:*:${local.account_id}:parameter/${local.name}/auth/*"
-  cf_token_param      = "arn:${local.partition}:ssm:${var.aws_region}:${local.account_id}:parameter${var.cloudflare_token_parameter}"
-  cf_read_token_param = "arn:${local.partition}:ssm:${var.aws_region}:${local.account_id}:parameter${var.cloudflare_read_token_parameter}"
+  snapshot_objects  = "arn:${local.partition}:s3:::${local.name}-snapshots-*/*"
+  data_tables       = "arn:${local.partition}:dynamodb:*:${local.account_id}:table/${local.name}-*"
+  secret_params     = "arn:${local.partition}:ssm:*:${local.account_id}:parameter/${local.name}/auth/*"
+  site_record_name  = lower(trimsuffix(var.domain_name, "."))
+  web_acls          = "arn:${local.partition}:wafv2:us-east-1:${local.account_id}:global/webacl/${local.name}-*/*"
+  managed_rule_sets = "arn:${local.partition}:wafv2:us-east-1:${local.account_id}:global/managedruleset/*/*"
 }
 
 data "aws_iam_policy_document" "trust_plan" {
@@ -86,21 +87,6 @@ data "aws_iam_policy_document" "state_access" {
   }
 }
 
-# PR plans get a read-only Cloudflare token; only deploys get the DNS-edit token.
-data "aws_iam_policy_document" "cf_read_token" {
-  statement {
-    actions   = ["ssm:GetParameter"]
-    resources = [local.cf_read_token_param]
-  }
-}
-
-data "aws_iam_policy_document" "cf_edit_token" {
-  statement {
-    actions   = ["ssm:GetParameter"]
-    resources = [local.cf_token_param]
-  }
-}
-
 data "aws_iam_policy_document" "deny_data" {
   statement {
     sid       = "NoSnapshotReads"
@@ -138,27 +124,6 @@ resource "aws_iam_role_policy" "plan_state" {
   name   = "state"
   role   = aws_iam_role.plan.id
   policy = data.aws_iam_policy_document.state_access.json
-}
-
-resource "aws_iam_role_policy" "plan_cf" {
-  name   = "cloudflare-read-token"
-  role   = aws_iam_role.plan.id
-  policy = data.aws_iam_policy_document.cf_read_token.json
-}
-
-# ReadOnlyAccess includes ssm:GetParameter; make sure PRs can't read the DNS-edit token.
-data "aws_iam_policy_document" "plan_no_edit_token" {
-  statement {
-    effect    = "Deny"
-    actions   = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParameterHistory"]
-    resources = [local.cf_token_param]
-  }
-}
-
-resource "aws_iam_role_policy" "plan_no_edit_token" {
-  name   = "deny-cloudflare-edit-token"
-  role   = aws_iam_role.plan.id
-  policy = data.aws_iam_policy_document.plan_no_edit_token.json
 }
 
 resource "aws_iam_role_policy" "plan_deny_data" {
@@ -204,8 +169,39 @@ data "aws_iam_policy_document" "deploy" {
       "dynamodb:Describe*", "dynamodb:List*", "s3:ListAllMyBuckets", "cloudwatch:Describe*", "cloudwatch:List*",
       "sns:Get*", "sns:List*", "scheduler:Get*", "scheduler:List*", "iam:Get*", "iam:List*", "ssm:DescribeParameters",
       "sts:GetCallerIdentity", "budgets:View*", "tag:GetResources",
+      "route53:GetHostedZone", "route53:ListHostedZones", "route53:ListHostedZonesByName",
+      "route53:ListResourceRecordSets", "route53:GetChange", "route53:ListTagsForResource",
+      "wafv2:Get*", "wafv2:List*", "wafv2:Describe*", "wafv2:CheckCapacity",
     ]
     resources = ["*"]
+  }
+
+  # DNS (fork, Route 53): only the platform's own records in the existing zone: the A/AAAA aliases for
+  # domain_name and the ACM validation CNAME under it. The zone and every other record cannot be changed.
+  statement {
+    sid       = "SiteRecordsOnly"
+    actions   = ["route53:ChangeResourceRecordSets"]
+    resources = ["arn:${local.partition}:route53:::hostedzone/*"]
+    condition {
+      test     = "ForAllValues:StringLike"
+      variable = "route53:ChangeResourceRecordSetsNormalizedRecordNames"
+      values   = [local.site_record_name, "_*.${local.site_record_name}"]
+    }
+    condition {
+      test     = "ForAllValues:StringEquals"
+      variable = "route53:ChangeResourceRecordSetsRecordTypes"
+      values   = ["A", "AAAA", "CNAME"]
+    }
+  }
+
+  # WAF (fork): only the platform's own web ACLs (annotatie-*, scope CLOUDFRONT), using AWS managed rules.
+  statement {
+    sid = "WebAcl"
+    actions = [
+      "wafv2:CreateWebACL", "wafv2:UpdateWebACL", "wafv2:DeleteWebACL", "wafv2:GetWebACL",
+      "wafv2:TagResource", "wafv2:UntagResource", "wafv2:ListTagsForResource",
+    ]
+    resources = [local.web_acls, local.managed_rule_sets]
   }
 
   statement {
@@ -320,12 +316,6 @@ resource "aws_iam_role_policy" "deploy_state" {
   name   = "state"
   role   = aws_iam_role.deploy.id
   policy = data.aws_iam_policy_document.state_access.json
-}
-
-resource "aws_iam_role_policy" "deploy_cf" {
-  name   = "cloudflare-edit-token"
-  role   = aws_iam_role.deploy.id
-  policy = data.aws_iam_policy_document.cf_edit_token.json
 }
 
 resource "aws_iam_role_policy" "deploy_deny_data" {
