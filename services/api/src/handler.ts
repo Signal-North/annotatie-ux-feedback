@@ -1,6 +1,6 @@
 // The API Lambda (docs/api.md). Configuration from the environment set by OpenTofu.
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from "aws-lambda";
-import { Db, jwksFor, makePushNotifier, readSecret, SECRET_NAMES, Service, vapidKeys } from "@annotatie/store";
+import { Db, jwksFor, makePushNotifier, originCheck, originRefusal, readSecret, SECRET_NAMES, Service, vapidKeys } from "@annotatie/store";
 import { createApp, type SelfSite } from "./app.js";
 import { s3Captures } from "./captures.js";
 
@@ -29,6 +29,7 @@ function init() {
 }
 
 export async function handler(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructuredResultV2> {
+  if (!originCheck(event)) return originRefusal(event);
   app ??= init();
   return app(event);
 }

@@ -108,6 +108,16 @@ resource "aws_budgets_budget" "monthly" {
   limit_unit   = "USD"
   time_unit    = "MONTHLY"
 
+  # In an account shared with other workloads, count only this platform's spend. The tag counts only
+  # once it is activated as a cost-allocation tag in Billing.
+  dynamic "cost_filter" {
+    for_each = var.budget_filter_by_project_tag ? [1] : []
+    content {
+      name   = "TagKeyValue"
+      values = [format("user:project$%s", local.name)] # user:project$annotatie
+    }
+  }
+
   notification {
     comparison_operator        = "GREATER_THAN"
     threshold                  = 50

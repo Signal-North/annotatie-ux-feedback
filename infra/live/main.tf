@@ -7,10 +7,14 @@ locals {
   boundary_arn = "arn:${data.aws_partition.current.partition}:iam::${local.account_id}:policy/${local.name}-boundary"
 }
 
+# Fork: the edge is all AWS (Route 53, ACM, WAF); upstream's Cloudflare module is not used.
 module "edge" {
-  source          = "../modules/edge"
-  domain_name     = var.domain_name
-  cloudflare_zone = var.cloudflare_zone
+  source                  = "../modules/edge-aws"
+  name                    = local.name
+  domain_name             = var.domain_name
+  route53_zone            = var.route53_zone
+  rate_limit_per_5min     = var.waf_rate_limit_per_5min
+  common_rules_count_only = var.waf_common_rules_count_only
   providers = {
     aws = aws.us_east_1
   }
@@ -37,6 +41,16 @@ locals {
     AUTO_APPROVE_ALLOWED = var.auto_approve_allowed ? "true" : "false"
   }
   secrets_arn = "arn:${data.aws_partition.current.partition}:ssm:${var.aws_region}:${local.account_id}:parameter/${local.name}/auth/*"
+  # The Lambdas behind the HTTP API refuse requests without CloudFront's origin header.
+  edge_env = merge(local.app_env, { ORIGIN_SECRET = random_password.origin.result })
+}
+
+# Origin lock (fork): CloudFront sends this to the API origin as x-origin-verify. It is generated here,
+# never written to a file; it lives in the encrypted, private state bucket and in the CloudFront and
+# Lambda configuration, and is marked sensitive so plans and logs do not print it.
+resource "random_password" "origin" {
+  length  = 48
+  special = false
 }
 
 # ---------------------------------------------------------------- what each Lambda may touch
@@ -110,7 +124,7 @@ module "auth" {
   boundary_arn = local.boundary_arn
   bundle_dir   = "${path.root}/${var.dist_dir}/lambda/auth"
   build_sha    = var.build_sha
-  environment  = local.app_env
+  environment  = local.edge_env
   policy_json  = data.aws_iam_policy_document.table.json
   memory_size  = 512
 }
@@ -121,7 +135,7 @@ module "mcp" {
   boundary_arn = local.boundary_arn
   bundle_dir   = "${path.root}/${var.dist_dir}/lambda/mcp"
   build_sha    = var.build_sha
-  environment  = local.app_env
+  environment  = local.edge_env
   policy_json  = data.aws_iam_policy_document.mcp.json
   memory_size  = 512
   timeout      = 15
@@ -145,7 +159,7 @@ module "api" {
   bundle_dir           = "${path.root}/${var.dist_dir}/lambda/api"
   build_sha            = var.build_sha
   reserved_concurrency = var.api_reserved_concurrency
-  environment          = local.app_env
+  environment          = local.edge_env
   policy_json          = data.aws_iam_policy_document.api.json
   extra_routes = {
     auth = {
@@ -223,6 +237,20 @@ module "cdn" {
   static_bucket_regional_dns = module.static.bucket_regional_domain_name
   api_origin_domain          = module.api.origin_domain
   captures_origin            = "https://${module.data.captures_regional_domain}"
+  web_acl_arn                = module.edge.web_acl_arn
+  origin_lock                = true
+  origin_secret              = random_password.origin.result
+}
+
+# CloudFront flat-rate Free plan for the one distribution and its web ACL (fork, D-679/D-680). Off by default:
+# an account has at most three Free plans, and a subscribed distribution can neither drop its web ACL nor be
+# deleted until the plan is cancelled. FREE activates at once; approval_mode is left unset (provider #50494).
+resource "aws_pricingplanmanager_subscription" "cdn" {
+  count         = var.cloudfront_free_plan ? 1 : 0
+  provider      = aws.us_east_1
+  plan_family   = "CloudFront"
+  plan_tier     = "FREE"
+  resource_arns = [module.cdn.distribution_arn, module.edge.web_acl_arn]
 }
 
 # Let only this distribution read the static bucket (OAC).
@@ -265,15 +293,18 @@ resource "aws_s3_bucket_policy" "static" {
   policy = data.aws_iam_policy_document.static_read.json
 }
 
-# annotatie.consulteasy.co.uk -> CloudFront, DNS only (grey cloud).
-resource "cloudflare_dns_record" "site" {
-  zone_id = module.edge.cloudflare_zone_id
-  name    = var.domain_name
-  type    = "CNAME"
-  content = module.cdn.distribution_domain_name
-  ttl     = 300
-  proxied = var.cloudflare_proxied
-  comment = "Annotatie, managed by OpenTofu"
+# The hostname -> CloudFront: A and AAAA aliases (the distribution has IPv6 on) in the existing zone.
+resource "aws_route53_record" "site" {
+  for_each = toset(["A", "AAAA"])
+  zone_id  = module.edge.route53_zone_id
+  name     = var.domain_name
+  type     = each.key
+
+  alias {
+    name                   = module.cdn.distribution_domain_name
+    zone_id                = module.cdn.distribution_hosted_zone_id
+    evaluate_target_health = false
+  }
 }
 
 module "observability" {
