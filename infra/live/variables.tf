@@ -31,9 +31,9 @@ variable "cloudfront_free_plan" {
 }
 
 variable "waf_common_rules_count_only" {
-  description = "Rules of AWSManagedRulesCommonRuleSet that only count instead of block. SizeRestrictions_BODY would block any body over 8 KB (long feedback, MCP replies); the app validates sizes itself."
+  description = "Rules of AWSManagedRulesCommonRuleSet that only count instead of block (across the whole ACL: a path-scoped exception would need a third rule). SizeRestrictions_BODY would block any body over 8 KB (long feedback, MCP replies). CrossSiteScripting_BODY would block every report: POST /api/w/items carries the reported element's raw outerHTML (capture.part.outerHTML, up to 8 KB), and comments and agent replies are free text that may quote markup. The app validates sizes and treats all of it as data."
   type        = list(string)
-  default     = ["SizeRestrictions_BODY"]
+  default     = ["SizeRestrictions_BODY", "CrossSiteScripting_BODY"]
 }
 
 variable "build_sha" {
