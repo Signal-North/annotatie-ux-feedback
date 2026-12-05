@@ -24,12 +24,9 @@ locals {
   protected_roles  = "arn:${local.partition}:iam::${local.account_id}:role/${local.name}-gh-*"
   app_role_pattern = "arn:${local.partition}:iam::${local.account_id}:role/${local.name}-*"
   # Data the CI roles must never read: snapshots, tables, signing keys.
-  snapshot_objects  = "arn:${local.partition}:s3:::${local.name}-snapshots-*/*"
-  data_tables       = "arn:${local.partition}:dynamodb:*:${local.account_id}:table/${local.name}-*"
-  secret_params     = "arn:${local.partition}:ssm:*:${local.account_id}:parameter/${local.name}/auth/*"
-  site_record_name  = lower(trimsuffix(var.domain_name, "."))
-  web_acls          = "arn:${local.partition}:wafv2:us-east-1:${local.account_id}:global/webacl/${local.name}-*/*"
-  managed_rule_sets = "arn:${local.partition}:wafv2:us-east-1:${local.account_id}:global/managedruleset/*/*"
+  snapshot_objects = "arn:${local.partition}:s3:::${local.name}-snapshots-*/*"
+  data_tables      = "arn:${local.partition}:dynamodb:*:${local.account_id}:table/${local.name}-*"
+  secret_params    = "arn:${local.partition}:ssm:*:${local.account_id}:parameter/${local.name}/auth/*"
 }
 
 data "aws_iam_policy_document" "trust_plan" {
@@ -176,32 +173,21 @@ data "aws_iam_policy_document" "deploy" {
     resources = ["*"]
   }
 
-  # DNS (fork, Route 53): only the platform's own records in the existing zone: the A/AAAA aliases for
-  # domain_name and the ACM validation CNAME under it. The zone and every other record cannot be changed.
+  # Fork (D-679): the edge's Route 53 records, the WAF web ACL and, when switched on, the CloudFront
+  # flat-rate plan subscription. Added unscoped like the statement below; the account owner's own change
+  # scopes them (D-680).
   statement {
-    sid       = "SiteRecordsOnly"
-    actions   = ["route53:ChangeResourceRecordSets"]
-    resources = ["arn:${local.partition}:route53:::hostedzone/*"]
-    condition {
-      test     = "ForAllValues:StringLike"
-      variable = "route53:ChangeResourceRecordSetsNormalizedRecordNames"
-      values   = [local.site_record_name, "_*.${local.site_record_name}"]
-    }
-    condition {
-      test     = "ForAllValues:StringEquals"
-      variable = "route53:ChangeResourceRecordSetsRecordTypes"
-      values   = ["A", "AAAA", "CNAME"]
-    }
-  }
-
-  # WAF (fork): only the platform's own web ACLs (annotatie-*, scope CLOUDFRONT), using AWS managed rules.
-  statement {
-    sid = "WebAcl"
+    sid = "EdgeDnsWafPlan"
     actions = [
-      "wafv2:CreateWebACL", "wafv2:UpdateWebACL", "wafv2:DeleteWebACL", "wafv2:GetWebACL",
-      "wafv2:TagResource", "wafv2:UntagResource", "wafv2:ListTagsForResource",
+      "route53:ChangeResourceRecordSets",
+      "wafv2:CreateWebACL", "wafv2:UpdateWebACL", "wafv2:DeleteWebACL",
+      "wafv2:TagResource", "wafv2:UntagResource",
+      "pricingplanmanager:CreateSubscription", "pricingplanmanager:UpdateSubscription",
+      "pricingplanmanager:CancelSubscription", "pricingplanmanager:GetSubscription",
+      "pricingplanmanager:ListSubscriptions", "pricingplanmanager:TagResource",
+      "pricingplanmanager:UntagResource", "pricingplanmanager:ListTagsForResource",
     ]
-    resources = [local.web_acls, local.managed_rule_sets]
+    resources = ["*"]
   }
 
   statement {
