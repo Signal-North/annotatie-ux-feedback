@@ -1,0 +1,14 @@
+// Viewer-response function for the Free-plan layout (cloudfront_free_plan_layout = true). It sets the
+// headers the two response-headers policies set in the default layout, from the same map
+// (local.response_headers, rendered here by templatefile). Each header overwrites any the origin sent,
+// as override = true does in the policies.
+var HEADERS = ${headers};
+
+function handler(event) {
+  var set = event.request.uri.indexOf('/sdk/') === 0 ? HEADERS.sdk : HEADERS.static;
+  var headers = event.response.headers;
+  for (var name in set) {
+    headers[name] = { value: set[name] };
+  }
+  return event.response;
+}
