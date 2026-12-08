@@ -77,6 +77,10 @@ jobs:
         working-directory: infra/bootstrap
         run: tofu init -backend=false -input=false && tofu validate
 
+      - name: Test the CloudFront layouts (mock provider, no AWS)
+        working-directory: infra/modules/cdn
+        run: tofu init -backend=false -input=false && tofu test -test-directory=test
+
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/annotatie-gh-plan
