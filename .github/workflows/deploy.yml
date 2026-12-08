@@ -94,6 +94,7 @@ jobs:
         run: |
           tofu apply -input=false tfplan
           echo "DIST_ID=$(tofu output -raw distribution_id)" >> "$GITHUB_ENV"
+          tofu output -json response_headers > "$RUNNER_TEMP/response-headers.json"
 
       - name: Invalidate HTML
         run: |
@@ -124,6 +125,9 @@ jobs:
           # P4: the widget script
           curl -fsS -o /dev/null "$BASE/sdk/v1/annotatie.js"
           curl -fsS -o /dev/null "$BASE/sdk/v1/annotatie-node.mjs"
+          # The exact security headers on the portal and the CORS header on the widget script, in either
+          # CloudFront layout (CLOUDFRONT_FREE_PLAN_LAYOUT), against the map the distribution was built from
+          node scripts/smoke-headers.mjs "$BASE" "$RUNNER_TEMP/response-headers.json"
           echo "Deployed ${GITHUB_SHA} to $BASE" >> "$GITHUB_STEP_SUMMARY"
 
   not-configured:
