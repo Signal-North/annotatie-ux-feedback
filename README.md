@@ -105,9 +105,9 @@ deploy: the live root subscribes the distribution and the web ACL `annotatie-edg
 `cloudfront_free_plan || cloudfront_free_plan_layout` to the CDN module. Read docs/cost-register.md §6 and §7
 first. Without the plan the web ACL is about $7/month.
 
-The layout can be tried on its own first: set `CLOUDFRONT_FREE_PLAN_LAYOUT = true` and deploy as its own change,
-check the site, and only then set `CLOUDFRONT_FREE_PLAN = true`. If AWS refuses the subscription, the site is
-unchanged.
+This fork deploys the Free-plan layout by default: the workflows treat an unset `CLOUDFRONT_FREE_PLAN_LAYOUT` as
+`true` (set it to `false` for the seven-behaviour layout). The layout alone changes no billing; the subscription
+stays off until `CLOUDFRONT_FREE_PLAN = true`. If AWS refuses the subscription, the site is unchanged.
 
 ## Deploy your own copy
 

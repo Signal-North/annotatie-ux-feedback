@@ -78,7 +78,7 @@ jobs:
             -var "cloudfront_free_plan=${{ vars.CLOUDFRONT_FREE_PLAN || 'false' }}" \
             -var "build_sha=${{ github.sha }}" \
             -var "alarm_email=${{ vars.ALARM_EMAIL }}" \
-            -var "cloudfront_free_plan_layout=${{ vars.CLOUDFRONT_FREE_PLAN_LAYOUT || 'false' }}"
+            -var "cloudfront_free_plan_layout=${{ vars.CLOUDFRONT_FREE_PLAN_LAYOUT || 'true' }}"
           tofu show -json tfplan > plan.json
 
       # The WAF web ACL is agreed (D-679) and covered by the CloudFront flat-rate plan.
