@@ -8,6 +8,7 @@ export default defineConfig({
       "apps/*/test/**/*.test.ts",
       "apps/*/test/**/*.test.tsx",
       "tools/*/test/**/*.test.ts",
+      "infra/modules/*/test/**/*.test.ts",
     ],
     testTimeout: 20000,
   },

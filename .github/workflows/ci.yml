@@ -77,6 +77,10 @@ jobs:
         working-directory: infra/bootstrap
         run: tofu init -backend=false -input=false && tofu validate
 
+      - name: Test the CloudFront layouts (mock provider, no AWS)
+        working-directory: infra/modules/cdn
+        run: tofu init -backend=false -input=false && tofu test -test-directory=test
+
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/annotatie-gh-plan
@@ -93,7 +97,8 @@ jobs:
             -var "domain_name=${{ vars.DOMAIN_NAME }}" \
             -var "route53_zone=${{ vars.ROUTE53_ZONE }}" \
             -var "cloudfront_free_plan=${{ vars.CLOUDFRONT_FREE_PLAN || 'false' }}" \
-            -var "build_sha=${{ github.sha }}"
+            -var "build_sha=${{ github.sha }}" \
+            -var "cloudfront_free_plan_layout=${{ vars.CLOUDFRONT_FREE_PLAN_LAYOUT || 'false' }}"
           tofu show -json tfplan > plan.json
           tofu show -no-color tfplan | tail -n 60 >> "$GITHUB_STEP_SUMMARY"
 

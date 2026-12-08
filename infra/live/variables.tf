@@ -65,3 +65,9 @@ variable "auto_approve_allowed" {
   type        = bool
   default     = true
 }
+
+variable "cloudfront_free_plan_layout" {
+  description = "Shape the CloudFront distribution to fit the flat-rate Free plan: five cache behaviours and only AWS-managed policies, the static and SDK headers set by a viewer-response CloudFront Function instead of two custom response-headers policies (README: CloudFront Free plan). false = the seven-behaviour layout. Subscribing the distribution to a plan, and the web ACL the plan requires, are not part of this repo: they are the deployer's."
+  type        = bool
+  default     = false
+}

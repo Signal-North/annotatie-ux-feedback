@@ -73,6 +73,7 @@ Fixed means it's charged whether or not anyone uses the system. Each one has a d
 | Report captures (added 6 Nov 2026) | ≈ 0.5 MB per report in S3 (screenshot ×2, close-up, gzipped page copy): 10k reports ≈ 5 GB ≈ $0.12 / month; 4 uploads per report | Storage, which you accepted. No fixed cost: no image Lambda, no headless browser, and an S3 lifecycle rule (free) instead of a clean-up job (`capture-design.md` §9) |
 | Phone notifications, M1 (added 6 Nov 2026) | Free: the browsers' push services (Apple, Google, Mozilla) charge nothing. One Lambda invocation per notification, inside the existing API function; a few DynamoDB rows per device; the VAPID key pair as one SSM SecureString (standard tier, free) | No fixed cost. Sends only happen when a draft or decision is created (`design/PT-2-mobile-ux-pass.md` §6) |
 | Lambdas for auth, MCP and jobs, the data table, the captures bucket, the retention schedule (added 6 Nov 2026, P1–P5) | All on demand: three more functions (no provisioned concurrency), DynamoDB on demand with PITR (C-10), an S3 bucket with lifecycle rules, one EventBridge Scheduler run a day (14M free invocations a month), two CloudFront response-header policies and API Gateway routes (no charge). Signing key, cookie keys and VAPID keys as SSM standard SecureStrings, made by the Lambdas themselves | No fixed cost added. The cost guard checks every plan |
+| CloudFront Free-plan layout (added 8 Dec 2026, §7) | With `cloudfront_free_plan_layout = true`, one viewer-response CloudFront Function on static responses: $0.10 / M invocations on pay as you go, 2M a month free. Whether a flat-rate plan covers function invocations is not documented | Off by default. No fixed cost |
 
 ## 5. Cloudflare (added 5 Nov 2026)
 
@@ -111,12 +112,37 @@ The workflows pass `--allow aws_wafv2_web_acl` to the cost guard. Without a flat
 about $7/month (C-6). The CloudFront flat-rate **Free** plan bundles WAF and DDoS protection at $0; the live
 root subscribes the distribution and its web ACL to it when `cloudfront_free_plan = true` (repository variable
 `CLOUDFRONT_FREE_PLAN`), off by default. Before switching it on: an account holds at most three Free plans,
-and as documented the Free plan allows only AWS-managed response-headers policies (this distribution uses two
+and as documented the Free plan allows only AWS-managed response-headers policies (the default layout uses two
 custom ones, `annotatie-static` with the portal's CSP and `annotatie-sdk` with CORS) and five cache behaviours
-(this distribution has seven). The origin lock is built: CloudFront sends a secret `x-origin-verify` header and
+(the default layout has seven). Setting `cloudfront_free_plan = true` therefore also switches the distribution to
+the Free-plan layout (§7: `cloudfront_free_plan || cloudfront_free_plan_layout`); the layout can be tried alone
+first. Whether the plan accepts the origin custom header is not documented. The origin lock is built: CloudFront sends a secret `x-origin-verify` header and
 the API, auth and MCP Lambdas refuse requests without it.
 
 Sources: [AWS KMS pricing](https://aws.amazon.com/kms/pricing/), [CloudFront pricing and flat-rate plans](https://aws.amazon.com/cloudfront/pricing/),
 [flat-rate plans announcement](https://aws.amazon.com/about-aws/whats-new/2025/11/aws-flat-rate-pricing-plans),
 [CloudFront OAC with Lambda function URLs](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-lambda.html),
 [OpenTofu S3 native locking](https://oneuptime.com/blog/post/2026-03-20-native-s3-state-locking-opentofu-1-10/view).
+
+## 7. CloudFront flat-rate Free plan (added 8 Dec 2026)
+
+**Cost: $0 a month** on the Free plan: 1M requests and 100 GB a month, with no overage charges (sustained
+excess may mean fewer edge locations), DDoS protection, an AWS WAF web ACL with up to 5 rules, and a 5 GB
+S3 credit. An account holds at most three Free plans. The plan saves CloudFront's request and transfer
+fees and, where a web ACL is wanted anyway, its $5 + $1/rule a month (C-6).
+
+**What the plan demands of the distribution**, and how this repo meets it with
+`cloudfront_free_plan_layout = true` (README: CloudFront Free plan):
+
+| Free-plan limit | Default layout | Free-plan layout |
+|---|---|---|
+| At most 5 cache behaviours | 7 | 5: `/mcp` and `/mcp/*` become `/mcp*`; `/sdk/*` is served by the default behaviour |
+| AWS-managed response-headers policies only | 2 custom (`annotatie-static`, `annotatie-sdk`) | none custom: a viewer-response CloudFront Function sets the same headers, from the same map |
+| AWS-managed cache and origin-request policies only | already managed | already managed |
+
+**The deployer's concern, not this repository's:** the subscription itself, the CLOUDFRONT-scope web ACL
+the plan requires (one per distribution, never shared; it can't be removed while subscribed), and any
+origin lock. A subscribed distribution can't be deleted until the plan is cancelled; a Free plan cancels
+at once. The layout switch costs nothing on its own and is off by default.
+
+Source: [CloudFront flat-rate pricing plans](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/flat-rate-pricing-plan.html).

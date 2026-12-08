@@ -77,7 +77,8 @@ jobs:
             -var "route53_zone=${{ vars.ROUTE53_ZONE }}" \
             -var "cloudfront_free_plan=${{ vars.CLOUDFRONT_FREE_PLAN || 'false' }}" \
             -var "build_sha=${{ github.sha }}" \
-            -var "alarm_email=${{ vars.ALARM_EMAIL }}"
+            -var "alarm_email=${{ vars.ALARM_EMAIL }}" \
+            -var "cloudfront_free_plan_layout=${{ vars.CLOUDFRONT_FREE_PLAN_LAYOUT || 'false' }}"
           tofu show -json tfplan > plan.json
 
       # The WAF web ACL is agreed (D-679) and covered by the CloudFront flat-rate plan.
@@ -90,6 +91,7 @@ jobs:
           tofu apply -input=false tfplan
           echo "DIST_ID=$(tofu output -raw distribution_id)" >> "$GITHUB_ENV"
           echo "API_ORIGIN=$(tofu output -raw api_origin_domain)" >> "$GITHUB_ENV"
+          tofu output -json response_headers > "$RUNNER_TEMP/response-headers.json"
 
       - name: Invalidate HTML
         run: |
@@ -125,6 +127,9 @@ jobs:
             code=$(curl -s -o /dev/null -w '%{http_code}' "https://$API_ORIGIN$p")
             test "$code" = "403" || { echo "origin lock: execute-api $p answered $code, expected 403"; exit 1; }
           done
+          # The exact security headers on the portal and the CORS header on the widget script, in either
+          # CloudFront layout (CLOUDFRONT_FREE_PLAN_LAYOUT), against the map the distribution was built from
+          node scripts/smoke-headers.mjs "$BASE" "$RUNNER_TEMP/response-headers.json"
           echo "Deployed ${GITHUB_SHA} to $BASE" >> "$GITHUB_STEP_SUMMARY"
 
   not-configured:

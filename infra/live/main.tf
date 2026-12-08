@@ -240,6 +240,10 @@ module "cdn" {
   web_acl_arn                = module.edge.web_acl_arn
   origin_lock                = true
   origin_secret              = random_password.origin.result
+
+  # Five behaviours, AWS-managed policies only, headers from a CloudFront Function (README: CloudFront Free plan).
+  # Subscribing to the plan always brings the layout: the plan needs a distribution shaped for it.
+  cloudfront_free_plan_layout = var.cloudfront_free_plan || var.cloudfront_free_plan_layout
 }
 
 # CloudFront flat-rate Free plan for the one distribution and its web ACL (fork, D-679/D-680). Off by default:
@@ -251,6 +255,10 @@ resource "aws_pricingplanmanager_subscription" "cdn" {
   plan_family   = "CloudFront"
   plan_tier     = "FREE"
   resource_arns = [module.cdn.distribution_arn, module.edge.web_acl_arn]
+
+  # The distribution must already have the Free-plan layout (the module's input is the OR above); this edge makes
+  # the ordering explicit so the subscription never races a distribution update.
+  depends_on = [module.cdn]
 }
 
 # Let only this distribution read the static bucket (OAC).

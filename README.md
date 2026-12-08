@@ -100,8 +100,14 @@ git remote add origin git@github.com:<owner>/annotatie.git && git push -u origin
 
 **7. Flat-rate plan (optional).** Set the repository variable `CLOUDFRONT_FREE_PLAN = true` and merge to
 deploy: the live root subscribes the distribution and the web ACL `annotatie-edge` to CloudFront's flat-rate
-**Free** plan (`aws_pricingplanmanager_subscription`). Read docs/cost-register.md §6 first: the plan's limits
-and the distribution's current features do not yet match. Without the plan the web ACL is about $7/month.
+**Free** plan (`aws_pricingplanmanager_subscription`). Turning the plan on always brings the Free-plan layout
+(five behaviours, AWS-managed policies only; see "CloudFront Free plan" below): the live root passes
+`cloudfront_free_plan || cloudfront_free_plan_layout` to the CDN module. Read docs/cost-register.md §6 and §7
+first. Without the plan the web ACL is about $7/month.
+
+The layout can be tried on its own first: set `CLOUDFRONT_FREE_PLAN_LAYOUT = true` and deploy as its own change,
+check the site, and only then set `CLOUDFRONT_FREE_PLAN = true`. If AWS refuses the subscription, the site is
+unchanged.
 
 ## Deploy your own copy
 
@@ -125,6 +131,42 @@ variables that the bootstrap writes, so a fork deploys to your own infrastructur
 
 To take later updates, sync your fork with this repository. Keep your changes out of tracked files where
 you can (they belong in `bootstrap.tfvars` and the repository variables), and syncing stays conflict-free.
+
+## CloudFront Free plan (optional)
+
+CloudFront's flat-rate [Free plan](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/flat-rate-pricing-plan.html)
+($0 a month for 1M requests and 100 GB, with no overage charges) accepts a distribution only within its
+limits: **at most five cache behaviours**, and **AWS-managed cache, origin-request and response-headers
+policies only**. The default layout has seven behaviours and two custom response-headers policies, so it
+does not fit. One switch reshapes it: the repository variable `CLOUDFRONT_FREE_PLAN_LAYOUT` (OpenTofu
+variable `cloudfront_free_plan_layout`, default `false`).
+
+| | `false` (default) | `true` (Free-plan layout) |
+|---|---|---|
+| Behaviours | 7: default, `/api/*`, `/oauth/*`, `/.well-known/*`, `/mcp`, `/mcp/*`, `/sdk/*` | 5: default (also serves `/sdk/*`), `/api/*`, `/oauth/*`, `/.well-known/*`, `/mcp*` |
+| Portal and widget-script headers | two custom response-headers policies (`annotatie-static`, `annotatie-sdk`) | one viewer-response CloudFront Function (`annotatie-response-headers`) |
+| API behaviours | AWS-managed SecurityHeadersPolicy | the same |
+
+The headers are defined once, in `local.response_headers` in `infra/modules/cdn/main.tf`. Both layouts are
+built from that map, so a response carries the same CSP, frame, referrer, nosniff, HSTS and CORS headers
+either way, and a header change is made in one place. `tofu test -test-directory=test` in
+`infra/modules/cdn` checks both layouts offline (CI runs it), `infra/modules/cdn/test/response-headers.test.ts`
+checks the function's output per path, and the deploy smoke test checks the live headers exactly.
+
+Two differences in the Free-plan layout:
+- CloudFront runs no viewer-response function when the origin answers 400 or more, so S3's own 403/404
+  error responses (an XML body, no page) carry no security headers.
+- The widget script gets `Access-Control-Allow-Methods` and `-Headers` on every response, not only on
+  preflight responses. Both are harmless on a GET.
+
+**In the upstream repository the deployer's concern; in this fork built in:** the plan subscription
+(`CLOUDFRONT_FREE_PLAN`, which implies the layout), the web ACL the plan requires (`annotatie-edge`, allowed
+to the cost guard with `--allow aws_wafv2_web_acl`) and the origin lock (a custom origin header). Whether the
+Free plan accepts an origin custom header is not documented; AWS refuses the subscription if it does not.
+
+Order: deploy with the layout switch off, then set it to `true` as its own deploy, then subscribe. If AWS refuses
+the subscription, nothing changes on the site; a Free plan also cancels at once, after which the switch can
+go back to `false`.
 
 ## Cost proof (end of P0)
 
