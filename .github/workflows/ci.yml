@@ -98,7 +98,8 @@ jobs:
             -var "aws_region=${{ vars.AWS_REGION }}" \
             -var "domain_name=${{ vars.DOMAIN_NAME }}" \
             -var "cloudflare_zone=${{ vars.CLOUDFLARE_ZONE }}" \
-            -var "build_sha=${{ github.sha }}"
+            -var "build_sha=${{ github.sha }}" \
+            -var "cloudfront_free_plan_layout=${{ vars.CLOUDFRONT_FREE_PLAN_LAYOUT || 'false' }}"
           tofu show -json tfplan > plan.json
           tofu show -no-color tfplan | tail -n 60 >> "$GITHUB_STEP_SUMMARY"
 

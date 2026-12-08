@@ -82,7 +82,8 @@ jobs:
             -var "domain_name=${{ vars.DOMAIN_NAME }}" \
             -var "cloudflare_zone=${{ vars.CLOUDFLARE_ZONE }}" \
             -var "build_sha=${{ github.sha }}" \
-            -var "alarm_email=${{ vars.ALARM_EMAIL }}"
+            -var "alarm_email=${{ vars.ALARM_EMAIL }}" \
+            -var "cloudfront_free_plan_layout=${{ vars.CLOUDFRONT_FREE_PLAN_LAYOUT || 'false' }}"
           tofu show -json tfplan > plan.json
 
       - name: Cost guard (no fixed-cost resources)

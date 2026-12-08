@@ -223,6 +223,9 @@ module "cdn" {
   static_bucket_regional_dns = module.static.bucket_regional_domain_name
   api_origin_domain          = module.api.origin_domain
   captures_origin            = "https://${module.data.captures_regional_domain}"
+
+  # Five behaviours, AWS-managed policies only, headers from a CloudFront Function (README: CloudFront Free plan).
+  cloudfront_free_plan_layout = var.cloudfront_free_plan_layout
 }
 
 # Let only this distribution read the static bucket (OAC).
