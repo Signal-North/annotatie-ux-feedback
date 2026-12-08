@@ -1,5 +1,10 @@
 # One CloudFront distribution: static files (portal, widget SDK) from S3; /api/*, /oauth/*,
 # /.well-known/* and /mcp to the HTTP API, uncached.
+#
+# Two layouts, chosen by cloudfront_free_plan_layout. Off (default): seven behaviours, and the static and
+# SDK headers from two custom response-headers policies. On: the five behaviours and AWS-managed policies
+# that CloudFront's flat-rate Free plan allows, with the same headers set by one viewer-response
+# CloudFront Function. Both layouts take their headers from local.response_headers.
 
 variable "name" {
   type = string
@@ -24,6 +29,12 @@ variable "api_origin_domain" {
 variable "captures_origin" {
   description = "https://<captures bucket regional host>: presigned capture images load from there."
   type        = string
+}
+
+variable "cloudfront_free_plan_layout" {
+  description = "Shape the distribution to fit CloudFront's flat-rate Free plan: five behaviours (/mcp and /mcp/* become /mcp*, /sdk/* is served by the default) and no custom response-headers policies (a viewer-response CloudFront Function sets the same headers). false = the seven-behaviour layout with two response-headers policies. Subscribing to the plan is not part of this module."
+  type        = bool
+  default     = false
 }
 
 locals {
@@ -60,17 +71,20 @@ resource "aws_cloudfront_function" "index" {
   JS
 }
 
-# The portal's headers: the managed security set plus a strict CSP (no inline script; styles inline for
-# the page-copy viewer; images also from the captures bucket by presigned URL). The portal also hosts the
+# Every response header the distribution sets on static files, defined once. Names are lower case, values
+# exact. Both layouts use this map: the response-headers policies below are built from it, and so is the
+# viewer-response function of the Free-plan layout.
+#
+# static: the portal. The managed security set plus a strict CSP (no inline script; styles inline for the
+# page-copy viewer; images also from the captures bucket by presigned URL). The portal also hosts the
 # widget for Annotatie's own site, whose captures upload straight to the bucket by presigned POST.
-resource "aws_cloudfront_response_headers_policy" "static" {
-  name    = "${var.name}-static"
-  comment = "Security headers and CSP for the portal"
-
-  security_headers_config {
-    content_security_policy {
-      override = true
-      content_security_policy = join("; ", [
+#
+# sdk (/sdk/*): the widget script loaded by customers' pages. No frame or CSP headers that would mean
+# anything there, but cross-origin readable so integrity checks work.
+locals {
+  response_headers = {
+    static = {
+      "content-security-policy" = join("; ", [
         "default-src 'self'",
         "script-src 'self'",
         "style-src 'self' 'unsafe-inline'",
@@ -84,42 +98,80 @@ resource "aws_cloudfront_response_headers_policy" "static" {
         "form-action 'self'",
         "frame-ancestors 'none'",
       ])
+      "x-content-type-options"    = "nosniff"
+      "x-frame-options"           = "DENY"
+      "referrer-policy"           = "strict-origin-when-cross-origin"
+      "strict-transport-security" = "max-age=31536000"
+    }
+    sdk = {
+      "access-control-allow-origin"  = "*"
+      "access-control-allow-methods" = "GET, HEAD"
+      "access-control-allow-headers" = "*"
+      "x-content-type-options"       = "nosniff"
+      "strict-transport-security"    = "max-age=31536000"
+    }
+  }
+
+  # HSTS as the policies take it: max-age in seconds, no includeSubDomains, no preload.
+  hsts_max_age = { for k, h in local.response_headers : k => tonumber(regex("^max-age=([0-9]+)$", h["strict-transport-security"])[0]) }
+}
+
+moved {
+  from = aws_cloudfront_response_headers_policy.static
+  to   = aws_cloudfront_response_headers_policy.static[0]
+}
+
+moved {
+  from = aws_cloudfront_response_headers_policy.sdk
+  to   = aws_cloudfront_response_headers_policy.sdk[0]
+}
+
+# Default layout: the portal's headers as a response-headers policy.
+resource "aws_cloudfront_response_headers_policy" "static" {
+  count   = var.cloudfront_free_plan_layout ? 0 : 1
+  name    = "${var.name}-static"
+  comment = "Security headers and CSP for the portal"
+
+  security_headers_config {
+    content_security_policy {
+      override                = true
+      content_security_policy = local.response_headers.static["content-security-policy"]
     }
     content_type_options {
       override = true
     }
     frame_options {
-      frame_option = "DENY"
+      frame_option = local.response_headers.static["x-frame-options"]
       override     = true
     }
     referrer_policy {
-      referrer_policy = "strict-origin-when-cross-origin"
+      referrer_policy = local.response_headers.static["referrer-policy"]
       override        = true
     }
     strict_transport_security {
-      access_control_max_age_sec = 31536000
+      access_control_max_age_sec = local.hsts_max_age.static
       include_subdomains         = false
       override                   = true
     }
   }
 }
 
-# The widget script is loaded by customers' pages: no frame or CSP headers that would mean anything
-# there, but cross-origin readable so integrity checks work.
+# Default layout: the widget SDK's headers as a response-headers policy.
 resource "aws_cloudfront_response_headers_policy" "sdk" {
+  count   = var.cloudfront_free_plan_layout ? 0 : 1
   name    = "${var.name}-sdk"
   comment = "Widget SDK: CORS-readable, nosniff"
 
   cors_config {
     access_control_allow_credentials = false
     access_control_allow_headers {
-      items = ["*"]
+      items = [local.response_headers.sdk["access-control-allow-headers"]]
     }
     access_control_allow_methods {
-      items = ["GET", "HEAD"]
+      items = split(", ", local.response_headers.sdk["access-control-allow-methods"])
     }
     access_control_allow_origins {
-      items = ["*"]
+      items = [local.response_headers.sdk["access-control-allow-origin"]]
     }
     origin_override = true
   }
@@ -129,15 +181,28 @@ resource "aws_cloudfront_response_headers_policy" "sdk" {
       override = true
     }
     strict_transport_security {
-      access_control_max_age_sec = 31536000
+      access_control_max_age_sec = local.hsts_max_age.sdk
       include_subdomains         = false
       override                   = true
     }
   }
 }
 
+# Free-plan layout: the same headers from one viewer-response function on the default behaviour, which
+# also serves /sdk/*. Billed per request on pay as you go (2M/month free), no fixed cost.
+resource "aws_cloudfront_function" "response_headers" {
+  count   = var.cloudfront_free_plan_layout ? 1 : 0
+  name    = "${var.name}-response-headers"
+  runtime = "cloudfront-js-2.0"
+  comment = "Security, CSP and SDK CORS headers (Free-plan layout)"
+  publish = true
+  code    = templatefile("${path.module}/response-headers.js.tftpl", { headers = jsonencode(local.response_headers) })
+}
+
 locals {
-  api_paths = ["/api/*", "/oauth/*", "/.well-known/*", "/mcp", "/mcp/*"]
+  # The Free plan allows five behaviours: /mcp and /mcp/* become /mcp* (it also matches /mcpX, which the
+  # API answers with 404), and /sdk/* is served by the default behaviour.
+  api_paths = var.cloudfront_free_plan_layout ? ["/api/*", "/oauth/*", "/.well-known/*", "/mcp*"] : ["/api/*", "/oauth/*", "/.well-known/*", "/mcp", "/mcp/*"]
 }
 
 resource "aws_cloudfront_distribution" "this" {
@@ -173,11 +238,19 @@ resource "aws_cloudfront_distribution" "this" {
     cached_methods             = ["GET", "HEAD"]
     compress                   = true
     cache_policy_id            = local.caching_optimized
-    response_headers_policy_id = aws_cloudfront_response_headers_policy.static.id
+    response_headers_policy_id = var.cloudfront_free_plan_layout ? null : aws_cloudfront_response_headers_policy.static[0].id
 
     function_association {
       event_type   = "viewer-request"
       function_arn = aws_cloudfront_function.index.arn
+    }
+
+    dynamic "function_association" {
+      for_each = aws_cloudfront_function.response_headers
+      content {
+        event_type   = "viewer-response"
+        function_arn = function_association.value.arn
+      }
     }
   }
 
@@ -196,15 +269,18 @@ resource "aws_cloudfront_distribution" "this" {
     }
   }
 
-  ordered_cache_behavior {
-    path_pattern               = "/sdk/*"
-    target_origin_id           = local.static_origin_id
-    viewer_protocol_policy     = "redirect-to-https"
-    allowed_methods            = ["GET", "HEAD", "OPTIONS"]
-    cached_methods             = ["GET", "HEAD"]
-    compress                   = true
-    cache_policy_id            = local.caching_optimized
-    response_headers_policy_id = aws_cloudfront_response_headers_policy.sdk.id
+  dynamic "ordered_cache_behavior" {
+    for_each = aws_cloudfront_response_headers_policy.sdk
+    content {
+      path_pattern               = "/sdk/*"
+      target_origin_id           = local.static_origin_id
+      viewer_protocol_policy     = "redirect-to-https"
+      allowed_methods            = ["GET", "HEAD", "OPTIONS"]
+      cached_methods             = ["GET", "HEAD"]
+      compress                   = true
+      cache_policy_id            = local.caching_optimized
+      response_headers_policy_id = ordered_cache_behavior.value.id
+    }
   }
 
   restrictions {
@@ -230,4 +306,9 @@ output "distribution_arn" {
 
 output "distribution_domain_name" {
   value = aws_cloudfront_distribution.this.domain_name
+}
+
+output "response_headers" {
+  description = "The headers each path set carries, in either layout: { static = {...}, sdk = {...} }. The deploy smoke test checks the live responses against it."
+  value       = local.response_headers
 }

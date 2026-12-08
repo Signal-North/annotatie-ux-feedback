@@ -11,6 +11,11 @@ output "cloudfront_domain" {
   value = module.cdn.distribution_domain_name
 }
 
+output "response_headers" {
+  description = "The exact headers the portal and /sdk/* responses carry; the deploy smoke test checks them."
+  value       = module.cdn.response_headers
+}
+
 output "api_function" {
   value = module.api.function_name
 }

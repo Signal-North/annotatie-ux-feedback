@@ -115,6 +115,44 @@ variables that the bootstrap writes, so a fork deploys to your own infrastructur
 To take later updates, sync your fork with this repository. Keep your changes out of tracked files where
 you can (they belong in `bootstrap.tfvars` and the repository variables), and syncing stays conflict-free.
 
+## CloudFront Free plan (optional)
+
+CloudFront's flat-rate [Free plan](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/flat-rate-pricing-plan.html)
+($0 a month for 1M requests and 100 GB, with no overage charges) accepts a distribution only within its
+limits: **at most five cache behaviours**, and **AWS-managed cache, origin-request and response-headers
+policies only**. The default layout has seven behaviours and two custom response-headers policies, so it
+does not fit. One switch reshapes it: the repository variable `CLOUDFRONT_FREE_PLAN_LAYOUT` (OpenTofu
+variable `cloudfront_free_plan_layout`, default `false`).
+
+| | `false` (default) | `true` (Free-plan layout) |
+|---|---|---|
+| Behaviours | 7: default, `/api/*`, `/oauth/*`, `/.well-known/*`, `/mcp`, `/mcp/*`, `/sdk/*` | 5: default (also serves `/sdk/*`), `/api/*`, `/oauth/*`, `/.well-known/*`, `/mcp*` |
+| Portal and widget-script headers | two custom response-headers policies (`annotatie-static`, `annotatie-sdk`) | one viewer-response CloudFront Function (`annotatie-response-headers`) |
+| API behaviours | AWS-managed SecurityHeadersPolicy | the same |
+
+The headers are defined once, in `local.response_headers` in `infra/modules/cdn/main.tf`. Both layouts are
+built from that map, so a response carries the same CSP, frame, referrer, nosniff, HSTS and CORS headers
+either way, and a header change is made in one place. `tofu test -test-directory=test` in
+`infra/modules/cdn` checks both layouts offline (CI runs it), `infra/modules/cdn/test/response-headers.test.ts`
+checks the function's output per path, and the deploy smoke test checks the live headers exactly.
+
+Two differences in the Free-plan layout:
+- CloudFront runs no viewer-response function when the origin answers 400 or more, so S3's own 403/404
+  error responses (an XML body, no page) carry no security headers.
+- The widget script gets `Access-Control-Allow-Methods` and `-Headers` on every response, not only on
+  preflight responses. Both are harmless on a GET.
+
+**Not part of this repository; the deployer's concern:**
+- the plan subscription itself (the console, `aws pricing-plan-manager create-subscription`, or
+  `aws_pricingplanmanager_subscription` in your own root);
+- the web ACL the plan requires (scope CLOUDFRONT, in us-east-1, at most five rules, attached to this one
+  distribution only), which the cost guard refuses unless you pass `--allow aws_wafv2_web_acl`;
+- any origin lock, such as an origin custom header. Whether the Free plan accepts one is not documented.
+
+Order: deploy with the switch off, then set it to `true` as its own deploy, then subscribe. If AWS refuses
+the subscription, nothing changes on the site; a Free plan also cancels at once, after which the switch can
+go back to `false`.
+
 ## Cost proof (end of P0)
 
 Leave it running for a week, then check Cost Explorer filtered by the tag `project = annotatie`. The
