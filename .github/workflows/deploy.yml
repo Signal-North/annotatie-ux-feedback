@@ -2,7 +2,7 @@ name: deploy
 
 # Every push to main deploys to the production environment.
 # GitHub secrets used: none. AWS by OIDC (role trusted only for environment "production",
-# which only main may use); the Cloudflare token is read from SSM.
+# which only main may use). DNS is Route 53 in the same account (fork: no Cloudflare).
 
 on:
   push:
@@ -65,12 +65,6 @@ jobs:
           role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/annotatie-gh-deploy
           aws-region: ${{ vars.AWS_REGION }}
 
-      - name: Cloudflare token from SSM
-        run: |
-          token=$(aws ssm get-parameter --name "${{ vars.CF_TOKEN_PARAM }}" --with-decryption --query Parameter.Value --output text)
-          echo "::add-mask::$token"
-          echo "CLOUDFLARE_API_TOKEN=$token" >> "$GITHUB_ENV"
-
       - name: Plan
         working-directory: infra/live
         run: |
@@ -80,19 +74,24 @@ jobs:
           tofu plan -input=false -out=tfplan \
             -var "aws_region=${{ vars.AWS_REGION }}" \
             -var "domain_name=${{ vars.DOMAIN_NAME }}" \
-            -var "cloudflare_zone=${{ vars.CLOUDFLARE_ZONE }}" \
+            -var "route53_zone=${{ vars.ROUTE53_ZONE }}" \
+            -var "cloudfront_free_plan=${{ vars.CLOUDFRONT_FREE_PLAN || 'false' }}" \
             -var "build_sha=${{ github.sha }}" \
-            -var "alarm_email=${{ vars.ALARM_EMAIL }}"
+            -var "alarm_email=${{ vars.ALARM_EMAIL }}" \
+            -var "cloudfront_free_plan_layout=${{ vars.CLOUDFRONT_FREE_PLAN_LAYOUT || 'true' }}"
           tofu show -json tfplan > plan.json
 
+      # The WAF web ACL is agreed (D-679) and covered by the CloudFront flat-rate plan.
       - name: Cost guard (no fixed-cost resources)
-        run: node tools/cost-guard/cli.mjs infra/live/plan.json
+        run: node tools/cost-guard/cli.mjs infra/live/plan.json --allow aws_wafv2_web_acl
 
       - name: Apply
         working-directory: infra/live
         run: |
           tofu apply -input=false tfplan
           echo "DIST_ID=$(tofu output -raw distribution_id)" >> "$GITHUB_ENV"
+          echo "API_ORIGIN=$(tofu output -raw api_origin_domain)" >> "$GITHUB_ENV"
+          tofu output -json response_headers > "$RUNNER_TEMP/response-headers.json"
 
       - name: Invalidate HTML
         run: |
@@ -123,6 +122,14 @@ jobs:
           # P4: the widget script
           curl -fsS -o /dev/null "$BASE/sdk/v1/annotatie.js"
           curl -fsS -o /dev/null "$BASE/sdk/v1/annotatie-node.mjs"
+          # Origin lock: the raw execute-api endpoint refuses what did not come through CloudFront
+          for p in /api/health /oauth/jwks /mcp; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "https://$API_ORIGIN$p")
+            test "$code" = "403" || { echo "origin lock: execute-api $p answered $code, expected 403"; exit 1; }
+          done
+          # The exact security headers on the portal and the CORS header on the widget script, in either
+          # CloudFront layout (CLOUDFRONT_FREE_PLAN_LAYOUT), against the map the distribution was built from
+          node scripts/smoke-headers.mjs "$BASE" "$RUNNER_TEMP/response-headers.json"
           echo "Deployed ${GITHUB_SHA} to $BASE" >> "$GITHUB_STEP_SUMMARY"
 
   not-configured:

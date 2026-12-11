@@ -9,19 +9,31 @@ variable "domain_name" {
   default     = "annotatie.consulteasy.co.uk"
 }
 
-variable "cloudflare_zone" {
-  type    = string
-  default = "consulteasy.co.uk"
+variable "route53_zone" {
+  description = "The existing public Route 53 hosted zone (in this account) that holds domain_name."
+  type        = string
 }
 
-variable "cloudflare_proxied" {
-  description = "Put Cloudflare's proxy in front (cost-register.md §5, option B). Needs the origin lock first; keep false."
+variable "waf_rate_limit_per_5min" {
+  description = "WAF: requests one IP may make in any 5 minutes before it is blocked (AWS minimum 10)."
+  type        = number
+  default     = 150
+  validation {
+    condition     = var.waf_rate_limit_per_5min >= 10
+    error_message = "AWS WAF rate-based rules need a limit of at least 10."
+  }
+}
+
+variable "cloudfront_free_plan" {
+  description = "Subscribe the distribution and its web ACL to the CloudFront flat-rate Free plan. Off until the account owner confirms a Free plan is available (3 per account) and the distribution fits it."
   type        = bool
   default     = false
-  validation {
-    condition     = var.cloudflare_proxied == false
-    error_message = "Proxy mode needs the origin-lock work (cost-register.md §5) before it can be turned on."
-  }
+}
+
+variable "waf_common_rules_count_only" {
+  description = "Rules of AWSManagedRulesCommonRuleSet that only count instead of block (across the whole ACL: a path-scoped exception would need a third rule). SizeRestrictions_BODY would block any body over 8 KB (long feedback, MCP replies). CrossSiteScripting_BODY would block every report: POST /api/w/items carries the reported element's raw outerHTML (capture.part.outerHTML, up to 8 KB), and comments and agent replies are free text that may quote markup. The app validates sizes and treats all of it as data."
+  type        = list(string)
+  default     = ["SizeRestrictions_BODY", "CrossSiteScripting_BODY"]
 }
 
 variable "build_sha" {
@@ -52,4 +64,10 @@ variable "auto_approve_allowed" {
   description = "Kill switch: false stops every site's auto-approve at once (agent replies always wait for a person)."
   type        = bool
   default     = true
+}
+
+variable "cloudfront_free_plan_layout" {
+  description = "Shape the CloudFront distribution to fit the flat-rate Free plan: five cache behaviours and only AWS-managed policies, the static and SDK headers set by a viewer-response CloudFront Function instead of two custom response-headers policies (README: CloudFront Free plan). false = the seven-behaviour layout. Subscribing the distribution to a plan, and the web ACL the plan requires, are not part of this repo: they are the deployer's."
+  type        = bool
+  default     = false
 }
