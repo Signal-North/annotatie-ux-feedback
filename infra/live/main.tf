@@ -51,6 +51,11 @@ locals {
 resource "random_password" "origin" {
   length  = 48
   special = false
+
+  # Change this date to rotate the secret on the next deploy.
+  keepers = {
+    rotated = "2026-12-12"
+  }
 }
 
 # ---------------------------------------------------------------- what each Lambda may touch

@@ -38,6 +38,11 @@ run "switch_off_keeps_todays_layout" {
   }
 
   assert {
+    condition     = aws_cloudfront_distribution.this.price_class == "PriceClass_100"
+    error_message = "switch off: the price class must stay PriceClass_100"
+  }
+
+  assert {
     condition     = [for b in aws_cloudfront_distribution.this.ordered_cache_behavior : b.path_pattern] == ["/api/*", "/oauth/*", "/.well-known/*", "/mcp", "/mcp/*", "/sdk/*"]
     error_message = "switch off: the six ordered behaviours (seven with the default) must be today's, in today's order"
   }
@@ -94,6 +99,11 @@ run "switch_on_fits_the_free_plan" {
   assert {
     condition     = length(aws_cloudfront_response_headers_policy.static) == 0 && length(aws_cloudfront_response_headers_policy.sdk) == 0
     error_message = "switch on: no custom response-headers policies (Free allows AWS-managed ones only)"
+  }
+
+  assert {
+    condition     = aws_cloudfront_distribution.this.price_class == "PriceClass_All"
+    error_message = "switch on: the Free plan refuses a distribution with a limited price class"
   }
 
   assert {
