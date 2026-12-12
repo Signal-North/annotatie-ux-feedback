@@ -186,6 +186,9 @@ data "aws_iam_policy_document" "deploy" {
       "pricingplanmanager:CancelSubscription", "pricingplanmanager:GetSubscription",
       "pricingplanmanager:ListSubscriptions", "pricingplanmanager:TagResource",
       "pricingplanmanager:UntagResource", "pricingplanmanager:ListTagsForResource",
+      # Read-only checks AWS makes as the caller before it subscribes a distribution: past usage, the
+      # account's free-tier plan, and Shield Advanced (the list in the managed policy CloudFrontFullAccess).
+      "cloudwatch:GetMetricData", "freetier:GetAccountPlanState", "shield:ListProtections",
     ]
     resources = ["*"]
   }
