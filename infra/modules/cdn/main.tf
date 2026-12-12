@@ -230,8 +230,9 @@ resource "aws_cloudfront_distribution" "this" {
   default_root_object = "index.html"
   http_version        = "http2and3"
   is_ipv6_enabled     = true
-  price_class         = "PriceClass_100"
-  web_acl_id          = var.web_acl_arn
+  # The Free plan refuses any price class but the default ("not eligible for this subscription tier").
+  price_class = var.cloudfront_free_plan_layout ? "PriceClass_All" : "PriceClass_100"
+  web_acl_id  = var.web_acl_arn
 
   origin {
     origin_id                = local.static_origin_id

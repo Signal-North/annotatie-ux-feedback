@@ -146,6 +146,7 @@ variable `cloudfront_free_plan_layout`, default `false`).
 | Behaviours | 7: default, `/api/*`, `/oauth/*`, `/.well-known/*`, `/mcp`, `/mcp/*`, `/sdk/*` | 5: default (also serves `/sdk/*`), `/api/*`, `/oauth/*`, `/.well-known/*`, `/mcp*` |
 | Portal and widget-script headers | two custom response-headers policies (`annotatie-static`, `annotatie-sdk`) | one viewer-response CloudFront Function (`annotatie-response-headers`) |
 | API behaviours | AWS-managed SecurityHeadersPolicy | the same |
+| Price class | `PriceClass_100` | `PriceClass_All` (the plan refuses a limited price class) |
 
 The headers are defined once, in `local.response_headers` in `infra/modules/cdn/main.tf`. Both layouts are
 built from that map, so a response carries the same CSP, frame, referrer, nosniff, HSTS and CORS headers
