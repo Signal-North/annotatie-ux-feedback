@@ -2,7 +2,7 @@
 // host-page overlay inside a closed shadow root. Copy is the prototypes' own; every string that came
 // from the page or the API is escaped before it is drawn.
 import type { Anchor, CaptureFile, Item, Message, PageRef } from "@annotatie/core";
-import { buildAnchor, findAnchor, isWidgetNode, pickPart, readableLabel, SELECTABLE } from "../anchor.js";
+import { buildAnchor, findAnchor, isWidgetNode, pageWords, pickPart, readableLabel, SELECTABLE } from "../anchor.js";
 import { ApiError, type Api, type Me } from "../api.js";
 import { CaptureJob } from "../capture/index.js";
 import { screenCaptureOffered } from "../capture/screen.js";
@@ -628,10 +628,12 @@ export class Widget {
   }
 
   private pageRef(): PageRef {
-    const ref: PageRef = { url: this.win.location.href, path: this.win.location.pathname };
-    if (this.titleBefore ?? this.doc.title) ref.title = this.titleBefore ?? this.doc.title;
+    const words = pageWords(this.doc, this.privacy);
+    const ref: PageRef = { url: words.url, path: this.win.location.pathname };
+    const title = words.clean(this.titleBefore ?? this.doc.title);
+    if (title) ref.title = title;
     const route = this.cfg.route?.();
-    if (route) ref.route = route;
+    if (route) ref.route = words.clean(route);
     return ref;
   }
 
@@ -648,7 +650,7 @@ export class Widget {
       ...(route ? { route } : {}),
     });
     this.compose = { target: el, label, type: "Bug", draft: "", status: "", failures: 0, job, realAsked: false, page };
-    if (el) this.compose.anchor = buildAnchor(el, point);
+    if (el) this.compose.anchor = buildAnchor(el, point, this.privacy);
     this.hover = null;
     job.onChange(() => {
       if (this.compose?.job === job && this.compose.status !== "sent") this.updateCaptureBlock();

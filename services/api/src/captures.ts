@@ -15,7 +15,7 @@ import {
 } from "@aws-sdk/client-s3";
 import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import { type Capture, type CaptureFile, HttpError, LIMITS } from "@annotatie/core";
+import { type Capture, type CaptureFile, cleanAddress, HttpError, keptValue, LIMITS } from "@annotatie/core";
 import { parseHTML } from "linkedom";
 
 export const FILES: Record<CaptureFile, { name: string; type: string; max: number; encoding?: string }> = {
@@ -27,7 +27,7 @@ export const FILES: Record<CaptureFile, { name: string; type: string; max: numbe
 
 export interface CaptureStore {
   uploadPolicies(siteId: string, itemId: string, files: CaptureFile[]): Promise<Record<string, { url: string; fields: Record<string, string> }>>;
-  confirm(siteId: string, itemId: string, claimed: Record<string, { size: number; sha256: string }>): Promise<{ files: Capture["files"]; notes: string[] }>;
+  confirm(siteId: string, itemId: string, claimed: Record<string, { size: number; sha256: string }>, privacy?: boolean): Promise<{ files: Capture["files"]; notes: string[] }>;
   viewUrl(siteId: string, itemId: string, file: CaptureFile): Promise<string>;
   html(siteId: string, itemId: string): Promise<Buffer>;
   /** The stored bytes of one confirmed file (the MCP server returns images inline). */
@@ -61,7 +61,7 @@ export function s3Captures(bucket: string, s3 = new S3Client({})): CaptureStore 
       return out;
     },
 
-    async confirm(siteId, itemId, claimed) {
+    async confirm(siteId, itemId, claimed, privacy = false) {
       const files: Capture["files"] = {};
       const notes: string[] = [];
       for (const [name, c] of Object.entries(claimed)) {
@@ -82,7 +82,7 @@ export function s3Captures(bucket: string, s3 = new S3Client({})): CaptureStore 
             continue;
           }
           if (f === "html") {
-            const clean = gzipSync(Buffer.from(sanitisePageCopy(gunzipSync(bytes, { maxOutputLength: 40 * 1024 * 1024 }).toString("utf8")), "utf8"));
+            const clean = gzipSync(Buffer.from(sanitisePageCopy(gunzipSync(bytes, { maxOutputLength: 40 * 1024 * 1024 }).toString("utf8"), privacy), "utf8"));
             await s3.send(
               new PutObjectCommand({ Bucket: bucket, Key: key(siteId, itemId, f), Body: clean, ContentType: "text/html; charset=utf-8", ContentEncoding: "gzip" }),
             );
@@ -131,16 +131,62 @@ function isWebp(b: Buffer): boolean {
   return b.length > 12 && b.toString("ascii", 0, 4) === "RIFF" && b.toString("ascii", 8, 12) === "WEBP";
 }
 
-const DROP = "script, iframe, frame, frameset, object, embed, base, link, meta[http-equiv], applet, portal, noscript, template[shadowrootmode]";
+const DROP = "script, iframe, frame, frameset, object, embed, base, link, meta[http-equiv], applet, portal, noscript, template";
 const URL_ATTRS = ["href", "src", "action", "formaction", "xlink:href", "poster", "background", "srcset", "data", "ping", "cite"];
 
-/** Server-side re-sanitising of a page copy (capture-design.md §7). Scripts and handlers never survive. */
-export function sanitisePageCopy(html: string): string {
+/** Server-side re-sanitising of a page copy (capture-design.md §7). Scripts, handlers and framework state never survive. */
+export function sanitisePageCopy(html: string, privacy = false): string {
   const { document } = parseHTML(html.startsWith("<!") || /<html[\s>]/i.test(html) ? html : `<!doctype html><html><head></head><body>${html}</body></html>`);
+  clean(document, privacy);
+  const root = document.documentElement;
+  return `<!doctype html>\n${root ? root.outerHTML : document.toString()}`;
+}
+
+/** The record that comes with a report: its part's HTML and its addresses, held to the page copy's rules. */
+export function sanitiseReport(body: Record<string, any>, privacy = false): Record<string, any> {
+  const out = { ...body };
+  const address = <T extends { url?: unknown }>(o: T): T => (o && typeof o.url === "string" ? { ...o, url: cleanAddress(o.url, privacy) } : o);
+  if (body.page) out.page = address(body.page);
+  if (body.capture && typeof body.capture === "object") {
+    const { context, part } = body.capture;
+    out.capture = { ...body.capture };
+    if (context) out.capture.context = address(context);
+    if (part && typeof part.outerHTML === "string") out.capture.part = { ...part, outerHTML: sanitisePart(part.outerHTML, privacy) };
+  }
+  return out;
+}
+
+function sanitisePart(html: string, privacy: boolean): string {
+  // The widget cuts it at a length: a tag left open at the end goes, with what was in it.
+  const { document } = parseHTML(`<!doctype html><html><head></head><body></body></html>`);
+  document.body.innerHTML = html;
+  clean(document, privacy);
+  return document.body.innerHTML;
+}
+
+const FIELDS = "input, textarea, select";
+
+function clean(document: Document, privacy: boolean): void {
   for (const el of [...document.querySelectorAll(DROP)]) el.remove();
+  const walk = document.createTreeWalker(document, 128 /* SHOW_COMMENT */);
+  const comments: Node[] = [];
+  while (walk.nextNode()) comments.push(walk.currentNode);
+  for (const c of comments) c.parentNode?.removeChild(c);
+  for (const el of [...document.querySelectorAll("[data-annotatie-mask]")]) {
+    if (!el.matches(FIELDS)) el.textContent = "";
+    else if (el.matches("input")) {
+      el.removeAttribute("checked");
+      if (el.hasAttribute("value")) el.setAttribute("value", "");
+    } else el.textContent = "";
+  }
+  if (privacy) for (const el of [...document.querySelectorAll("textarea, select, datalist, [contenteditable]")]) if (el.getAttribute("contenteditable") !== "false") el.textContent = "";
   for (const el of [...document.querySelectorAll("*")]) {
+    const owner = { tag: el.localName.toLowerCase(), get: (name: string) => el.getAttribute(name) };
+    const strict = privacy || !!el.closest("[data-annotatie-mask]");
     for (const attr of [...el.attributes]) {
       const n = attr.name.toLowerCase();
+      const kept = keptValue(owner, n, attr.value, strict);
+      if (kept !== attr.value) attr.value = kept;
       const v = attr.value.trim().toLowerCase().replace(/[\s\u0000-\u001f]+/g, "");
       if (n.startsWith("on") || n === "srcdoc" || n === "formaction") {
         el.removeAttribute(attr.name);
@@ -157,6 +203,4 @@ export function sanitisePageCopy(html: string): string {
   for (const st of [...document.querySelectorAll("style")]) {
     st.textContent = (st.textContent ?? "").replace(/@import[^;]+;?/gi, "").replace(/url\s*\(\s*['"]?\s*(?:https?:|\/\/|javascript:)[^)]*\)/gi, "none");
   }
-  const root = document.documentElement;
-  return `<!doctype html>\n${root ? root.outerHTML : document.toString()}`;
 }

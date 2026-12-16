@@ -2,11 +2,14 @@
 // any of the page's code (elements are created in an inert document, never cloned through their
 // constructors): the widget's own nodes left out, computed styles inlined, form values and open state
 // frozen, masking applied, images inlined or replaced by labelled boxes, then sanitised.
+import { keptValue } from "@annotatie/core/page-copy";
+import { blankedValues, type Blanked, fieldIsMasked, isEditor, isMaskedLive, MASK_ATTR } from "./blanked.js";
 import { neededDeclarations, ODD_PARENT, setByTag, type TagDefaults } from "./declarations.js";
 import { sanitizeTree } from "./sanitize.js";
 
+export { fieldIsMasked, MASK_ATTR } from "./blanked.js";
+
 export const INLINE_IMAGE_LIMIT = 50 * 1024;
-export const MASK_ATTR = "data-annotatie-mask";
 export const MASKED_ATTR = "data-annotatie-masked";
 export const TARGET_ATTR = "data-annotatie-target";
 
@@ -32,6 +35,8 @@ export interface PageClone {
   /** The chosen part's copy, if any. */
   target: Element | null;
   masked: MaskCounts;
+  /** Takes the blanked values out of anything else sent with the report. */
+  blanked: Blanked;
   /** Resolves when images are inlined or replaced. */
   settled: Promise<void>;
 }
@@ -47,7 +52,6 @@ const PSEUDO_PROPS = [
 ];
 
 const FIELD_TAGS = new Set(["input", "textarea", "select"]);
-const TEXT_INPUT = /^(|text|search|email|tel|url|number|password|date|datetime-local|month|week|time|color)$/;
 
 /** Attributes the browser's own style sheet looks at: an element's defaults are read with these on it. */
 const STYLED_BY = ["type", "hidden", "open", "multiple", "size", "rows", "cols", "dir", "align", "valign", "bgcolor", "nowrap", "border", "disabled", "popover"];
@@ -120,21 +124,6 @@ function defaultsFrom(doc: Document): DefaultsProvider {
   };
 }
 
-function isMaskedLive(el: Element): boolean {
-  return !!el.closest(`[${MASK_ATTR}]`);
-}
-
-/** Should this live field's text be left blank in the copy? */
-export function fieldIsMasked(el: Element, privacy: boolean): boolean {
-  const tag = el.localName;
-  if (!FIELD_TAGS.has(tag)) return false;
-  const type = (el.getAttribute("type") || "").toLowerCase();
-  if (tag === "input" && type === "password") return true;
-  if (isMaskedLive(el)) return true;
-  if (privacy) return tag !== "input" || TEXT_INPUT.test(type) || type === "hidden";
-  return false;
-}
-
 function placeholderBox(copy: Document, label: string, w: number, h: number, display = "inline-block"): HTMLElement {
   const box = copy.createElement("span");
   box.setAttribute("data-annotatie-placeholder", "");
@@ -181,6 +170,9 @@ export function clonePage(doc: Document, opts: CloneOptions = {}): PageClone {
   const win = doc.defaultView;
   const copy = doc.implementation.createHTMLDocument("");
   const masked: MaskCounts = { fields: 0, elements: 0 };
+  const blanked = blankedValues(doc, privacy);
+  /** The words on a box that stands for something left out. */
+  const boxLabel = (el: Element, words: string | null, otherwise: string) => (privacy || isMaskedLive(el) || !words ? otherwise : blanked.fromLabel(words) || otherwise);
   const defaults = inlineStyles ? defaultsFrom(doc) : null;
   const pseudoRules: string[] = [];
   const pending: Array<Promise<void>> = [];
@@ -205,14 +197,18 @@ export function clonePage(doc: Document, opts: CloneOptions = {}): PageClone {
       .filter(([, v]) => v && v !== "auto" && v !== "none" && v !== "normal")
       .map(([p, v]) => `${p}:${v}`);
     if (!decl.some((d) => d.startsWith("content:"))) decl.unshift(`content:${content}`);
-    return decl.join(";");
+    return blanked.fromLabel(decl.join(";"));
   };
 
   const copyAttrs = (from: Element, to: Element) => {
+    const owner = { tag: from.localName, get: (n: string) => from.getAttribute(n) };
+    const strict = privacy || isMaskedLive(from);
     for (const a of Array.from(from.attributes)) {
       try {
         // The node itself, not setAttribute: some browsers refuse there names their own parser allows (`@click`).
-        to.setAttributeNode(copy.importNode(a, true));
+        const own = copy.importNode(a, true);
+        own.value = keptValue(owner, a.name, a.value, strict);
+        to.setAttributeNode(own);
       } catch {
         // An attribute the copy refuses: leave it out.
       }
@@ -231,13 +227,13 @@ export function clonePage(doc: Document, opts: CloneOptions = {}): PageClone {
 
     // Frames, objects and media: a sized box naming what was there.
     if (["iframe", "frame", "object", "embed", "video", "audio", "canvas"].includes(tag)) {
-      if (tag === "canvas") {
+      if (tag === "canvas" && !isMaskedLive(el)) {
         try {
           const data = (el as HTMLCanvasElement).toDataURL("image/png");
           if (data.length <= INLINE_IMAGE_LIMIT * 1.4) {
             const img = copy.createElement("img");
             img.setAttribute("src", data);
-            img.setAttribute("alt", el.getAttribute("aria-label") || "");
+            img.setAttribute("alt", boxLabel(el, el.getAttribute("aria-label"), ""));
             img.setAttribute("style", `${styleText(el, parentCs).text};width:${rect.width}px;height:${rect.height}px`);
             return img;
           }
@@ -246,14 +242,15 @@ export function clonePage(doc: Document, opts: CloneOptions = {}): PageClone {
         }
       }
       const word = tag === "video" ? "Video" : tag === "audio" ? "Audio" : tag === "canvas" ? "Picture" : "Embedded content";
-      const label = el.getAttribute("title") || el.getAttribute("aria-label") || word;
-      const box = placeholderBox(copy, isMaskedLive(el) ? word : label, rect.width, rect.height, liveCs?.display);
+      const label = boxLabel(el, el.getAttribute("title") || el.getAttribute("aria-label"), word);
+      const box = placeholderBox(copy, label, rect.width, rect.height, liveCs?.display);
       return box;
     }
 
     const ns = el.namespaceURI;
     const out = ns && ns !== "http://www.w3.org/1999/xhtml" ? copy.createElementNS(ns, el.tagName) : copy.createElement(tag);
     copyAttrs(el, out);
+    if (inlineStyles) out.removeAttribute("style"); // the computed ones replace it
     out.removeAttribute("inert");
     if (el === opts.target) {
       out.setAttribute(TARGET_ATTR, "");
@@ -263,7 +260,7 @@ export function clonePage(doc: Document, opts: CloneOptions = {}): PageClone {
     let { text: style, cs } = tag === "head" || tag === "title" || tag === "meta" ? { text: "", cs: null } : styleText(el, parentCs);
 
     // Masked elements (not fields): their contents are left out, the box keeps its size.
-    const masksSelf = el.hasAttribute(MASK_ATTR) && !FIELD_TAGS.has(tag);
+    const masksSelf = (el.hasAttribute(MASK_ATTR) || (privacy && isEditor(el))) && !FIELD_TAGS.has(tag);
     if (masksSelf && !el.parentElement?.closest(`[${MASK_ATTR}]`)) {
       masked.elements++;
       out.setAttribute(MASKED_ATTR, "");
@@ -277,14 +274,20 @@ export function clonePage(doc: Document, opts: CloneOptions = {}): PageClone {
       const input = el as HTMLInputElement;
       const type = (input.type || "text").toLowerCase();
       if (type === "checkbox" || type === "radio") {
-        if (input.checked) out.setAttribute("checked", "");
+        if (fieldIsMasked(el, privacy)) {
+          // Which way it was set is the value.
+          out.removeAttribute("checked");
+          out.setAttribute("value", "");
+          out.setAttribute(MASKED_ATTR, "");
+          masked.fields++;
+        } else if (input.checked) out.setAttribute("checked", "");
         else out.removeAttribute("checked");
       } else if (type !== "file") {
         if (fieldIsMasked(el, privacy)) {
           out.setAttribute("value", "");
           out.setAttribute(MASKED_ATTR, "");
-          if (input.value || type === "password") masked.fields++;
-        } else out.setAttribute("value", input.value);
+          if (type !== "hidden" && (input.value || type === "password")) masked.fields++;
+        } else out.setAttribute("value", keptValue({ tag, get: (n) => el.getAttribute(n) }, "value", input.value, privacy));
       }
     } else if (tag === "textarea") {
       const ta = el as HTMLTextAreaElement;
@@ -307,6 +310,8 @@ export function clonePage(doc: Document, opts: CloneOptions = {}): PageClone {
         return out;
       }
       void sel; // its options carry the frozen choice (below)
+    } else if (tag === "datalist" && privacy) {
+      return out; // its suggestions are field text
     } else if (tag === "option") {
       if ((el as HTMLOptionElement).selected) out.setAttribute("selected", "");
       else out.removeAttribute("selected");
@@ -324,7 +329,7 @@ export function clonePage(doc: Document, opts: CloneOptions = {}): PageClone {
       out.removeAttribute("sizes");
       out.removeAttribute("loading");
       if (!src || !sameOrigin(src, doc) || isMaskedLive(el)) {
-        const box = placeholderBox(copy, el.getAttribute("alt") || "Image", rect.width, rect.height, liveCs?.display);
+        const box = placeholderBox(copy, boxLabel(el, el.getAttribute("alt"), "Image"), rect.width, rect.height, liveCs?.display);
         return box;
       }
       out.setAttribute("src", "");
@@ -333,7 +338,7 @@ export function clonePage(doc: Document, opts: CloneOptions = {}): PageClone {
       pending.push(
         inlineImage(src).then((data) => {
           if (data) out.setAttribute("src", data);
-          else out.replaceWith(placeholderBox(copy, el.getAttribute("alt") || "Image", rect.width, rect.height, liveCs?.display));
+          else out.replaceWith(placeholderBox(copy, boxLabel(el, el.getAttribute("alt"), "Image"), rect.width, rect.height, liveCs?.display));
         }),
       );
       return out;
@@ -412,8 +417,29 @@ export function clonePage(doc: Document, opts: CloneOptions = {}): PageClone {
   head.appendChild(style);
 
   sanitizeTree(root);
+  takeOut(root, blanked);
   const settled = Promise.all(pending).then(() => undefined);
-  return { doc: copy, root, target: targetCopy, masked, settled };
+  return { doc: copy, root, target: targetCopy, masked, blanked, settled };
+}
+
+/** Names other parts of the page refer to: only a private field's own value is taken out of these. */
+const REFERRED_TO = new Set(["id", "for", "name", "role", "type", "list", "form", "headers"]);
+
+/** Takes the blanked values out of every sentence, label and address in the copy. */
+function takeOut(root: Element, blanked: Blanked): void {
+  for (const el of [root, ...Array.from(root.querySelectorAll("*"))]) {
+    for (const a of Array.from(el.attributes)) {
+      if (!a.value || a.name === "style" || a.name === "class" || a.name.startsWith("data-annotatie")) continue;
+      const kept = REFERRED_TO.has(a.name) || a.name.startsWith("aria-") && a.name !== "aria-label" ? blanked.fromText(a.value) : blanked.fromLabel(a.value);
+      if (kept !== a.value) a.value = kept;
+    }
+    const label = /^(title|desc)$/.test(el.localName);
+    for (const n of Array.from(el.childNodes)) {
+      if (n.nodeType !== 3 || !n.nodeValue || el.localName === "style") continue;
+      const kept = label ? blanked.fromLabel(n.nodeValue) : blanked.fromText(n.nodeValue);
+      if (kept !== n.nodeValue) n.nodeValue = kept;
+    }
+  }
 }
 
 const CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'";

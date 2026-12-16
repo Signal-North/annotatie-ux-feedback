@@ -13,7 +13,7 @@ import {
 } from "@annotatie/store";
 import type { JWTVerifyGetKey } from "jose";
 import { generateRegistrationOptions, verifyRegistrationResponse } from "@simplewebauthn/server";
-import type { CaptureStore } from "./captures.js";
+import { type CaptureStore, sanitiseReport } from "./captures.js";
 import { exchange as sdkExchange, signAssertion, type TokenResponse } from "@annotatie/sdk-server-node";
 
 /** Annotatie's own site: the portal hosts the widget, so its team can report on Annotatie itself. */
@@ -183,7 +183,8 @@ export function createApp(deps: AppDeps) {
   });
   on("POST", "/api/w/items", async (c, _p, p) => {
     const w = widget(p);
-    const item = await svc.createReport(w, c.body);
+    const { privacyMode } = await svc.getSite(w, w.siteId);
+    const item = await svc.createReport(w, sanitiseReport(c.body, privacyMode));
     const wanted = Object.keys(((c.body.capture as Record<string, unknown> | undefined)?.files ?? {}) as Record<string, unknown>).filter((f): f is CaptureFile =>
       ["page", "pageMarked", "closeup", "html"].includes(f),
     );
@@ -198,7 +199,7 @@ export function createApp(deps: AppDeps) {
     for (const [f, v] of Object.entries(claimed)) {
       if (["page", "pageMarked", "closeup", "html"].includes(f) && typeof v?.size === "number" && typeof v?.sha256 === "string") clean[f] = v;
     }
-    const { files, notes } = await captures.confirm(w.siteId, i!, clean);
+    const { files, notes } = await captures.confirm(w.siteId, i!, clean, (await svc.getSite(w, w.siteId)).privacyMode);
     return svc.confirmCapture(w, i!, files, notes);
   });
   on("GET", "/api/w/items/{i}", (_c, [i], p) => {

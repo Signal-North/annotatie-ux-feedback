@@ -1,8 +1,10 @@
 // capture-design.md §1–§4: everything sent with a report, taken at the moment the part is chosen and
 // finished in the background while the reporter types.
 import type { CaptureContext, CaptureFile, PartRecord, Rect } from "@annotatie/core";
+import { cleanAddress } from "@annotatie/core/page-copy";
 import { accessibleName, buildSelector, readableLabel } from "../anchor.js";
-import { clonePage, fieldIsMasked, MASK_ATTR, serializeCopy, viewportSvg, type PageClone } from "./clone.js";
+import { type Blanked, blankedValues, fieldIsMasked, MASK_ATTR } from "./blanked.js";
+import { clonePage, serializeCopy, viewportSvg, type PageClone } from "./clone.js";
 import { baseScale, CaptureError, closeupRect, crop, drawSvg, failureReason, fitCanvas, gzip, LIMITS, marked, paintMasks, scaled } from "./render.js";
 import { grabTabFrame } from "./screen.js";
 
@@ -48,22 +50,22 @@ const rectOf = (r: DOMRect): Rect => ({ x: r.left, y: r.top, width: r.width, hei
 const round = (r: Rect): Rect => ({ x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) });
 
 /** The facts about the part an agent reads first (capture-design.md §1, "Part record"). */
-export function partRecord(live: Element, copy: Element | null, viewportRect: Rect, scroll: { x: number; y: number }, shotScale: number): PartRecord {
-  const masked = !!live.closest(`[${MASK_ATTR}]`);
-  const text = masked ? "" : (live.textContent || "").replace(/\s+/g, " ").trim().slice(0, 500);
+export function partRecord(live: Element, copy: Element | null, viewportRect: Rect, scroll: { x: number; y: number }, shotScale: number, privacy = false, blanked: Blanked = blankedValues(live.ownerDocument, privacy)): PartRecord {
+  // Read from the copy, where what is private is already left out.
+  const text = (copy?.textContent || "").replace(/\s+/g, " ").trim().slice(0, 500);
   const ancestors: string[] = [];
   for (let p = live.parentElement; p && ancestors.length < 12; p = p.parentElement) {
     const id = p.id ? `#${p.id}` : "";
     const cls = Array.from(p.classList).slice(0, 4).map((c) => `.${c}`).join("");
-    ancestors.push(`${p.localName}${id}${cls}`);
+    ancestors.push(blanked.fromText(`${p.localName}${id}${cls}`));
     if (p.localName === "body") break;
   }
   const cs = live.ownerDocument.defaultView?.getComputedStyle(live);
   const styles: Record<string, string> = {};
   if (cs) for (const k of STYLE_KEYS) styles[k] = cs.getPropertyValue(k);
   const record: PartRecord = {
-    selector: buildSelector(live),
-    label: readableLabel(live),
+    selector: buildSelector(live, blanked),
+    label: blanked.fromLabel(readableLabel(live)),
     box: {
       page: round({ x: viewportRect.x + scroll.x, y: viewportRect.y + scroll.y, width: viewportRect.width, height: viewportRect.height }),
       screenshot: round({ x: viewportRect.x * shotScale, y: viewportRect.y * shotScale, width: viewportRect.width * shotScale, height: viewportRect.height * shotScale }),
@@ -73,7 +75,7 @@ export function partRecord(live: Element, copy: Element | null, viewportRect: Re
   };
   const role = implicitRole(live);
   if (role) record.role = role;
-  const name = accessibleName(live);
+  const name = blanked.fromLabel(accessibleName(live));
   if (name) record.name = name.slice(0, 500);
   if (text) record.text = text;
   if (copy) record.outerHTML = copy.outerHTML.slice(0, 8192);
@@ -91,6 +93,16 @@ export function maskedBoxes(doc: Document, privacy: boolean): Rect[] {
       if (r.width && r.height) out.push(rectOf(r));
     }
   });
+  // A private value the page also shows in a sentence.
+  const blanked = blankedValues(doc, privacy);
+  const walk = doc.createTreeWalker(doc.body, 4 /* SHOW_TEXT */);
+  while (walk.nextNode()) {
+    const n = walk.currentNode;
+    if (!blanked.shownIn(n.nodeValue ?? "") || n.parentElement?.closest("[data-rw]")) continue;
+    const range = doc.createRange();
+    range.selectNodeContents(n);
+    for (const r of Array.from(range.getClientRects())) if (r.width && r.height) out.push(rectOf(r));
+  }
   return out;
 }
 
@@ -118,9 +130,10 @@ export class CaptureJob {
     this.win = win;
     const viewport = { width: win.innerWidth, height: win.innerHeight };
     const scroll = { x: Math.round(win.scrollX), y: Math.round(win.scrollY) };
+    const blanked = blankedValues(doc, opts.privacy);
     this.context = {
-      url: win.location.href,
-      title: doc.title,
+      url: blanked.fromLabel(cleanAddress(win.location.href, opts.privacy)),
+      title: blanked.fromLabel(doc.title),
       viewport,
       devicePixelRatio: win.devicePixelRatio || 1,
       scroll,
@@ -129,7 +142,7 @@ export class CaptureJob {
       method: "dom",
       notes: [],
     };
-    if (opts.route) this.context.route = opts.route;
+    if (opts.route) this.context.route = blanked.fromLabel(opts.route);
     if (opts.buildId) this.context.buildId = opts.buildId;
     this.viewportRect = opts.target ? rectOf(opts.target.getBoundingClientRect()) : null;
 
@@ -142,7 +155,7 @@ export class CaptureJob {
       this.failed("The page copy could not be made", err);
     }
     this.clone = clone;
-    if (opts.target && this.viewportRect) this.part = partRecord(opts.target, clone?.target ?? null, this.viewportRect, scroll, 1);
+    if (opts.target && this.viewportRect) this.part = partRecord(opts.target, clone?.target ?? null, this.viewportRect, scroll, 1, opts.privacy, blanked);
 
     this.copyDone = this.finishCopy();
     this.shotDone = this.copyDone.then(() => this.drawDom());
