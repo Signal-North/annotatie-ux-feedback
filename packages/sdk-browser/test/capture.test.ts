@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 // @vitest-environment-options { "url": "https://host.example.test/register", "settings": { "disableIframePageLoading": true, "disableCSSFileLoading": true, "disableJavaScriptFileLoading": true, "disableJavaScriptEvaluation": true, "handleDisabledFileLoadingAsSuccess": true } }
 import { describe, expect, it } from "vitest";
-import { clonePage, fieldIsMasked, serializeCopy } from "../src/capture/clone.js";
-import { closeupRect, baseScale, fitToLimit } from "../src/capture/render.js";
+import { clonePage, fieldIsMasked, serializeCopy, viewportSvg } from "../src/capture/clone.js";
+import { closeupRect, baseScale, CaptureError, failureReason, fitToLimit } from "../src/capture/render.js";
 import { isDangerousUrl, sanitizeCss, sanitizeHtml } from "../src/capture/sanitize.js";
 
 describe("page-copy sanitising", () => {
@@ -152,6 +152,61 @@ describe("page copy: masking, frozen state, images, the widget left out", () => 
     await clone.settled;
     expect(document.body.innerHTML).toBe(before);
     expect((document.getElementById("pw") as HTMLInputElement).value).toBe("hunter2");
+  });
+});
+
+describe("the picture's XML: what HTML allows and XML refuses", () => {
+  const viewport = { width: 800, height: 600 };
+  const NAMES = ["x-on:click", "x-on:keydown.escape.window", "wire:poll.15s", "@click", ":class", "v-on:click", "[value]", "1st"]; // more in e2e/capture.spec.ts: happy-dom cannot parse them
+
+  async function picture(html: string) {
+    document.body.innerHTML = html;
+    const clone = clonePage(document, { inlineStyles: false });
+    await clone.settled;
+    const before = serializeCopy(clone);
+    const svg = viewportSvg(clone, viewport, { x: 0, y: 0 });
+    return { clone, before, after: serializeCopy(clone), svg };
+  }
+
+  it.each(NAMES)("leaves %s out of the picture and keeps it in the page copy", async (name) => {
+    const { before, after, svg } = await picture(`<button ${name}="open = true" class="b" data-x.y="1">Account</button>`);
+    expect(before).toContain(`${name}="open = true"`);
+    expect(svg).not.toContain("open = true");
+    expect(svg).toContain('class="b"');
+    expect(svg).toContain('data-x.y="1"');
+    expect(svg).toContain("Account");
+    expect(after).toBe(before); // drawing the picture leaves the page copy as it was
+  });
+
+  it("leaves out characters XML refuses", async () => {
+    document.body.innerHTML = `<p id="t" title="">x</p>`;
+    const p = document.getElementById("t")!;
+    p.textContent = "a\u0001b\u000cc\ufffed\ud800e\u{1f600}f";
+    p.setAttribute("title", "g\u0002h");
+    const clone = clonePage(document, { inlineStyles: false });
+    const svg = viewportSvg(clone, viewport, { x: 0, y: 0 });
+    expect(svg).toContain("abcde\u{1f600}f");
+    expect(svg).toContain('title="gh"');
+    expect(() => encodeURIComponent(svg)).not.toThrow();
+  });
+
+  it("keeps blanked fields blank in the picture", async () => {
+    document.body.innerHTML = `<input id="pw" type="password" @input="x"><input id="m" data-annotatie-mask wire:model="y">`;
+    (document.getElementById("pw") as HTMLInputElement).value = "hunter2";
+    (document.getElementById("m") as HTMLInputElement).value = "GB00 1234";
+    const clone = clonePage(document, { inlineStyles: false });
+    const svg = viewportSvg(clone, viewport, { x: 0, y: 0 });
+    expect(svg).not.toContain("hunter2");
+    expect(svg).not.toContain("GB00 1234");
+    expect(svg.match(/data-annotatie-masked/g)!.length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe("why a drawing failed", () => {
+  it("gives our own reasons in words and only the kind of any other error", () => {
+    expect(failureReason(new CaptureError("timed out"))).toBe("timed out");
+    expect(failureReason(new TypeError("cannot read ellis@example.test"))).toBe("TypeError");
+    expect(failureReason("ellis@example.test")).toBe("unknown error");
   });
 });
 

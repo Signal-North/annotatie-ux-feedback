@@ -3,7 +3,7 @@
 import type { CaptureContext, CaptureFile, PartRecord, Rect } from "@annotatie/core";
 import { accessibleName, buildSelector, readableLabel } from "../anchor.js";
 import { clonePage, fieldIsMasked, MASK_ATTR, serializeCopy, viewportSvg, type PageClone } from "./clone.js";
-import { baseScale, closeupRect, crop, drawSvg, fitCanvas, gzip, LIMITS, marked, paintMasks, scaled } from "./render.js";
+import { baseScale, CaptureError, closeupRect, crop, drawSvg, failureReason, fitCanvas, gzip, LIMITS, marked, paintMasks, scaled } from "./render.js";
 import { grabTabFrame } from "./screen.js";
 
 export type Stage = "working" | "ready" | "failed";
@@ -138,8 +138,8 @@ export class CaptureJob {
     try {
       clone = clonePage(doc, { target: opts.target, privacy: opts.privacy });
       this.context.masked = { ...clone.masked };
-    } catch {
-      this.note("The page copy could not be made.");
+    } catch (err) {
+      this.failed("The page copy could not be made", err);
     }
     this.clone = clone;
     if (opts.target && this.viewportRect) this.part = partRecord(opts.target, clone?.target ?? null, this.viewportRect, scroll, 1);
@@ -161,6 +161,13 @@ export class CaptureJob {
     (this.context.notes ??= []).push(text);
   }
 
+  /** Notes a failure with its reason, and says it in the console: `failureReason` quotes nothing from the page. */
+  private failed(what: string, err: unknown): void {
+    const text = `${what}: ${failureReason(err)}.`;
+    this.note(text);
+    console.warn(`[annotatie] ${text}`);
+  }
+
   private async finishCopy(): Promise<void> {
     if (!this.clone) {
       this.copyStage = "failed";
@@ -179,9 +186,9 @@ export class CaptureJob {
         this.note("The page copy was larger than 2 MB, so it was left out.");
       } else this.html = gz;
       this.copyStage = "ready";
-    } catch {
+    } catch (err) {
       this.copyStage = "failed";
-      this.note("The page copy could not be made.");
+      this.failed("The page copy could not be made", err);
     }
     this.changed();
   }
@@ -199,17 +206,17 @@ export class CaptureJob {
       const canvas = await drawSvg(svg, vp, scale);
       if (this.shot?.method === "screen") return; // a real capture arrived first
       await this.useCanvas(canvas, scale, "dom");
-    } catch {
+    } catch (err) {
       if (this.shot) return;
       this.shotStage = "failed";
-      this.note("The screenshot could not be drawn.");
+      this.failed("The screenshot could not be drawn", err);
       this.changed();
     }
   }
 
   private async useCanvas(canvas: HTMLCanvasElement, scale: number, method: "dom" | "screen"): Promise<void> {
     const page = await fitCanvas(canvas, LIMITS.page);
-    if (!page) throw new Error("screenshot too large");
+    if (!page) throw new CaptureError("too large for the limit at every quality");
     const shot: Shot = { page: page.blob, scale: scale * page.density, method };
     const part = this.viewportRect;
     if (part) {

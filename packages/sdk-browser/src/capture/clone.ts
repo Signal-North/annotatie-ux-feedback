@@ -2,6 +2,7 @@
 // any of the page's code (elements are created in an inert document, never cloned through their
 // constructors): the widget's own nodes left out, computed styles inlined, form values and open state
 // frozen, masking applied, images inlined or replaced by labelled boxes, then sanitised.
+import { neededDeclarations, ODD_PARENT, setByTag, type TagDefaults } from "./declarations.js";
 import { sanitizeTree } from "./sanitize.js";
 
 export const INLINE_IMAGE_LIMIT = 50 * 1024;
@@ -35,21 +36,6 @@ export interface PageClone {
   settled: Promise<void>;
 }
 
-/** Inherited CSS properties: written only where they differ from the parent's. */
-const INHERITED = new Set([
-  "color", "cursor", "direction", "font-family", "font-size", "font-style", "font-variant", "font-weight",
-  "font-stretch", "font-kerning", "font-feature-settings", "font-variation-settings", "letter-spacing",
-  "line-height", "list-style-image", "list-style-position", "list-style-type", "quotes", "tab-size",
-  "text-align", "text-indent", "text-transform", "text-shadow", "visibility", "white-space", "word-break",
-  "word-spacing", "overflow-wrap", "word-wrap", "hyphens", "border-collapse", "border-spacing",
-  "caption-side", "empty-cells", "writing-mode", "text-rendering", "-webkit-font-smoothing",
-  "-webkit-text-fill-color", "-webkit-text-stroke-color", "-webkit-text-stroke-width", "text-align-last",
-  "text-underline-position", "text-decoration-skip-ink", "orphans", "widows", "color-scheme", "accent-color",
-]);
-
-/** Properties never copied: motion, and what only matters to a live page. */
-const SKIP = /^(transition|animation|will-change|view-transition|scroll-|overscroll|caret|user-select|-webkit-user|pointer-events|touch-action|content-visibility|contain-intrinsic|interpolate-size)/;
-
 const PSEUDO_PROPS = [
   "content", "display", "position", "top", "right", "bottom", "left", "width", "height", "min-width", "min-height",
   "margin-top", "margin-right", "margin-bottom", "margin-left", "padding-top", "padding-right", "padding-bottom",
@@ -63,47 +49,66 @@ const PSEUDO_PROPS = [
 const FIELD_TAGS = new Set(["input", "textarea", "select"]);
 const TEXT_INPUT = /^(|text|search|email|tel|url|number|password|date|datetime-local|month|week|time|color)$/;
 
+/** Attributes the browser's own style sheet looks at: an element's defaults are read with these on it. */
+const STYLED_BY = ["type", "hidden", "open", "multiple", "size", "rows", "cols", "dir", "align", "valign", "bgcolor", "nowrap", "border", "disabled", "popover"];
+
 interface DefaultsProvider {
-  get(tag: string, ns: string | null): CSSStyleDeclaration | null;
+  for(el: Element): TagDefaults | null;
   dispose(): void;
 }
 
-/** Each tag's default computed style, read from an empty same-origin frame inside the widget's root. */
+/** Each kind of element's default computed style, read in an empty same-origin frame. */
 function defaultsFrom(doc: Document): DefaultsProvider {
   let frame: HTMLIFrameElement | null = null;
-  const cache = new Map<string, Record<string, string>>();
-  const proxy = new Map<string, CSSStyleDeclaration>();
-  return {
-    get(tag, ns) {
-      const key = `${ns}|${tag}`;
-      if (proxy.has(key)) return proxy.get(key)!;
+  const cache = new Map<string, TagDefaults>();
+
+  const open = (): Document => {
+    if (!frame) {
+      frame = doc.createElement("iframe");
+      frame.setAttribute("data-rw", "defaults");
+      frame.setAttribute("aria-hidden", "true");
+      frame.tabIndex = -1;
+      frame.style.cssText = "position:fixed;left:-10000px;top:0;width:100px;height:100px;border:0;visibility:hidden";
+      doc.documentElement.appendChild(frame);
       try {
-        if (!frame) {
-          frame = doc.createElement("iframe");
-          frame.setAttribute("data-rw", "defaults");
-          frame.setAttribute("aria-hidden", "true");
-          frame.tabIndex = -1;
-          frame.style.cssText = "position:fixed;left:-10000px;top:0;width:100px;height:100px;border:0;visibility:hidden";
-          doc.documentElement.appendChild(frame);
-        }
-        const fdoc = frame.contentDocument!;
+        // An empty frame is in quirks mode, whose defaults differ (inputs are border-box); the copy is not.
+        const d = frame.contentDocument!;
+        d.open();
+        d.write("<!doctype html><body></body>");
+        d.close();
+      } catch {
+        // A page that forbids document.write: the quirks defaults are close.
+      }
+    }
+    return frame.contentDocument!;
+  };
+
+  return {
+    for(live) {
+      const ns = live.namespaceURI;
+      const tag = live.localName;
+      const attrs = STYLED_BY.filter((n) => live.hasAttribute(n)).map((n) => [n, live.getAttribute(n)!] as const);
+      if (live.hasAttribute("href")) attrs.push(["href", "#"]); // a link is styled as one wherever it goes
+      const key = JSON.stringify([ns, tag, attrs]);
+      const known = cache.get(key);
+      if (known) return known;
+      try {
+        const fdoc = open();
         const el = ns && ns !== "http://www.w3.org/1999/xhtml" ? fdoc.createElementNS(ns, tag) : fdoc.createElement(tag);
-        const host = ns === "http://www.w3.org/2000/svg" && tag !== "svg" ? fdoc.createElementNS(ns, "svg") : null;
-        if (host) {
-          host.appendChild(el);
-          fdoc.body.appendChild(host);
-        } else fdoc.body.appendChild(el);
-        const cs = frame.contentWindow!.getComputedStyle(el);
-        const snap: Record<string, string> = {};
-        for (let i = 0; i < cs.length; i++) {
-          const n = cs[i]!;
-          snap[n] = cs.getPropertyValue(n);
-        }
-        (host ?? el).remove();
-        cache.set(key, snap);
-        const decl = { getPropertyValue: (n: string) => snap[n] ?? "" } as unknown as CSSStyleDeclaration;
-        proxy.set(key, decl);
-        return decl;
+        for (const [n, v] of attrs) el.setAttribute(n, v);
+        const holder = ns === "http://www.w3.org/2000/svg" && tag !== "svg" ? fdoc.createElementNS(ns, "svg") : fdoc.createElement("div");
+        holder.appendChild(el);
+        fdoc.body.appendChild(holder);
+        const view = frame!.contentWindow!;
+        const cs = view.getComputedStyle(el);
+        const snap = new Map<string, string>();
+        for (let i = 0; i < cs.length; i++) snap.set(cs[i]!, cs.getPropertyValue(cs[i]!));
+        holder.style.cssText = ODD_PARENT; // not setAttribute, which a strict style-src refuses
+        const sets = setByTag(cs, view.getComputedStyle(holder));
+        holder.remove();
+        const found: TagDefaults = { getPropertyValue: (n) => snap.get(n) ?? "", sets: (n) => sets.has(n) };
+        cache.set(key, found);
+        return found;
       } catch {
         return null;
       }
@@ -186,19 +191,7 @@ export function clonePage(doc: Document, opts: CloneOptions = {}): PageClone {
   const styleText = (el: Element, parentCs: CSSStyleDeclaration | null): { text: string; cs: CSSStyleDeclaration | null } => {
     if (!inlineStyles || !win) return { text: "", cs: null };
     const cs = win.getComputedStyle(el);
-    const def = defaults!.get(el.localName, el.namespaceURI);
-    const out: string[] = [];
-    for (let i = 0; i < cs.length; i++) {
-      const name = cs[i]!;
-      if (name.startsWith("--") || SKIP.test(name)) continue;
-      const value = cs.getPropertyValue(name);
-      if (!value) continue;
-      if (INHERITED.has(name)) {
-        const base = parentCs ? parentCs.getPropertyValue(name) : def?.getPropertyValue(name);
-        if (value === base) continue;
-      } else if (def && def.getPropertyValue(name) === value) continue;
-      out.push(`${name}:${value}`);
-    }
+    const out = neededDeclarations(cs, parentCs, defaults!.for(el), (n) => el.hasAttribute(n));
     return { text: out.join(";"), cs };
   };
 
@@ -218,10 +211,10 @@ export function clonePage(doc: Document, opts: CloneOptions = {}): PageClone {
   const copyAttrs = (from: Element, to: Element) => {
     for (const a of Array.from(from.attributes)) {
       try {
-        if (a.namespaceURI) to.setAttributeNS(a.namespaceURI, a.name, a.value);
-        else to.setAttribute(a.name, a.value);
+        // The node itself, not setAttribute: some browsers refuse there names their own parser allows (`@click`).
+        to.setAttributeNode(copy.importNode(a, true));
       } catch {
-        // An attribute name the copy's parser refuses: leave it out.
+        // An attribute the copy refuses: leave it out.
       }
     }
   };
@@ -438,21 +431,44 @@ export function serializeCopy(clone: PageClone): string {
   return `<!doctype html>\n${clone.root.outerHTML}`;
 }
 
+/** A name that HTML and XML both read the same way: no prefix, none of the signs frameworks use (`@`, `:`, `[`). */
+const XML_NAME = /^[A-Za-z_][\w.-]*$/;
+/** Characters an XML document cannot hold, even escaped: most controls, two non-characters, half a surrogate pair. */
+const NOT_XML = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff\ud800-\udfff]/gu;
+
+/**
+ * Makes a tree fit for XML, in place. HTML allows attribute and element names that XML refuses
+ * (`x-on:click`, `wire:poll`, `@click`, `<o:p>`), and one of them anywhere makes the browser refuse the
+ * whole picture. Nothing drawn depends on such attributes: the styles are already inlined.
+ */
+function fitForXml(root: HTMLElement): void {
+  for (const el of [root, ...Array.from(root.querySelectorAll("*"))]) {
+    for (const a of Array.from(el.attributes)) {
+      // A namespaced attribute (xlink:href) is declared by the serialiser; a plain `xmlns` would be written twice.
+      if (!a.namespaceURI && (!XML_NAME.test(a.name) || a.name === "xmlns")) el.removeAttributeNode(a);
+    }
+    if (!XML_NAME.test(el.tagName) && el !== root) {
+      const ns = el.namespaceURI;
+      const plain = el.ownerDocument.createElementNS(ns, ns === "http://www.w3.org/2000/svg" ? "g" : "span");
+      for (const a of Array.from(el.attributes)) plain.setAttributeNS(a.namespaceURI, a.name, a.value);
+      plain.append(...Array.from(el.childNodes));
+      el.replaceWith(plain);
+    }
+  }
+}
+
 /**
  * The copy as XHTML inside an SVG foreignObject, showing the viewport the reporter saw (C4: the visible
- * part only). Fixed elements stay where they were; the rest moves up by the scroll position.
+ * part only). Fixed elements stay where they were; the rest moves up by the scroll position. It works on
+ * its own copy of the tree: the page copy keeps every attribute.
  */
 export function viewportSvg(clone: PageClone, viewport: { width: number; height: number }, scroll: { x: number; y: number }): string {
-  const root = clone.root;
-  const before = root.getAttribute("style");
-  root.setAttribute("style", `${before ? `${before};` : ""}position:relative;top:${-scroll.y}px;left:${-scroll.x}px;margin:0;overflow:hidden`);
-  const head = root.querySelector("head");
-  const csp = head?.querySelector('meta[http-equiv="Content-Security-Policy"]');
-  csp?.remove();
-  const xhtml = new XMLSerializer().serializeToString(root);
-  if (before === null) root.removeAttribute("style");
-  else root.setAttribute("style", before);
-  if (csp && head) head.insertBefore(csp, head.firstChild?.nextSibling ?? null);
+  const root = clone.root.cloneNode(true) as HTMLElement;
+  const own = root.getAttribute("style");
+  root.setAttribute("style", `${own ? `${own};` : ""}position:relative;top:${-scroll.y}px;left:${-scroll.x}px;margin:0;overflow:hidden`);
+  root.querySelector('head meta[http-equiv="Content-Security-Policy"]')?.remove();
+  fitForXml(root);
+  const xhtml = new XMLSerializer().serializeToString(root).replace(NOT_XML, "");
   const { width, height } = viewport;
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><foreignObject x="0" y="0" width="${width}" height="${height}">${xhtml}</foreignObject></svg>`;
 }
