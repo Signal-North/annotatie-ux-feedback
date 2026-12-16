@@ -54,7 +54,7 @@ const ROWS = [
 const register = `
   <h1>Officials register</h1>
   <p class="lead">Every official's positions, with their status and reapply date.</p>
-  <div class="acts"><button type="button" id="export">Export this list</button><button type="button" id="views">Saved views</button></div>
+  <div class="acts"><button type="button" id="export" x-on:click="open = true" @keydown.escape="open = false" wire:loading.attr="disabled">Export this list</button><button type="button" id="views">Saved views</button></div>
   <p class="resline">Showing 1 to 4 of 757 positions (743 people).</p>
   <div class="tscroll"><table><caption>Officials register: 4 of 757 positions shown</caption>
     <thead><tr><th scope="col">Name</th><th scope="col">Member ID</th><th scope="col">Position</th><th scope="col">Status</th></tr></thead>

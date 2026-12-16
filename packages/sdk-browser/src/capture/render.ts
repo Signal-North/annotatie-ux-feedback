@@ -67,17 +67,35 @@ export function makeCanvas(w: number, h: number): HTMLCanvasElement {
   return c;
 }
 
+/** A failure whose message is our own words, so it can be logged and sent: it never quotes the page. */
+export class CaptureError extends Error {}
+
+/** Why a capture failed, without anything from the page: our own words, or only the kind of error. */
+export function failureReason(err: unknown): string {
+  if (err instanceof CaptureError) return err.message;
+  const name = (err as { name?: unknown } | null)?.name;
+  return typeof name === "string" && /^\w{1,40}$/.test(name) ? name : "unknown error";
+}
+
+/** Where the browser's XML parser stops reading the picture, or null when it reads it all. Position only. */
+function xmlFault(svg: string): string | null {
+  const said = new DOMParser().parseFromString(svg, "image/svg+xml").querySelector("parsererror")?.textContent;
+  if (said === undefined || said === null) return null;
+  const at = /line (\d+) at column (\d+)/.exec(said);
+  return `the page copy is not valid XML${at ? ` (line ${at[1]}, column ${at[2]})` : ""}`;
+}
+
 function loadImage(src: string, timeoutMs: number): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
-    const t = setTimeout(() => reject(new Error("timed out")), timeoutMs);
+    const t = setTimeout(() => reject(new CaptureError("timed out")), timeoutMs);
     img.onload = () => {
       clearTimeout(t);
       resolve(img);
     };
     img.onerror = () => {
       clearTimeout(t);
-      reject(new Error("could not draw the page"));
+      reject(new CaptureError("the browser refused the picture"));
     };
     img.decoding = "async";
     img.src = src;
@@ -86,10 +104,13 @@ function loadImage(src: string, timeoutMs: number): Promise<HTMLImageElement> {
 
 /** Method A: the SVG drawn at `scale` onto a new canvas. */
 export async function drawSvg(svg: string, viewport: { width: number; height: number }, scale: number, timeoutMs = 15_000): Promise<HTMLCanvasElement> {
-  const img = await loadImage(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`, timeoutMs);
+  const img = await loadImage(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`, timeoutMs).catch((err: unknown) => {
+    const fault = xmlFault(svg);
+    throw fault ? new CaptureError(fault) : err;
+  });
   const canvas = makeCanvas(viewport.width * scale, viewport.height * scale);
   const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("no canvas");
+  if (!ctx) throw new CaptureError("no canvas");
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
