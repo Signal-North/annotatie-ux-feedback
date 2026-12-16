@@ -1,6 +1,6 @@
 // The API's own clean-up of what a widget sends: the same rules, whatever the widget's version.
 import { describe, expect, it } from "vitest";
-import { sanitisePageCopy, sanitiseReport } from "../src/captures.js";
+import { privateReport, sanitisePageCopy, sanitiseReport } from "../src/captures.js";
 
 const S = "QX77-Fixture";
 const SENT = `<!doctype html><html><head><title>Register</title><meta name="csrf-token" content="${S}"><meta name="viewport" content="width=device-width"></head>
@@ -45,6 +45,21 @@ describe("the report's record", () => {
     expect(out).toMatchObject({ body: "It broke", page: { path: "/a" }, capture: { files: { html: { size: 1 } } } });
     expect(out.capture.part.outerHTML).toBe('<button wire:click="" x-data="">Export</button>');
     expect(out.page.url).toMatch(/^https:\/\/h\.test\/a\?token=&page=2?$/);
+  });
+
+  it("for a site in privacy mode, has no words of the part and no files", () => {
+    const sent = {
+      ...report(`<button>${S}</button>`),
+      anchor: { selector: `main > section[aria-label="For \\"${S}\\""] > button`, label: `button “${S}” in the row “${S}”`, offset: { x: 0.5, y: 0.5 } },
+    };
+    Object.assign(sent.capture.part, { label: `button “${S}”`, name: S, text: S, ancestors: [S], styles: { color: S }, role: "button", box: { page: {}, screenshot: {} } });
+    Object.assign(sent.capture.context, { method: "dom", title: "Register" });
+    const out = privateReport(sent);
+    expect(JSON.stringify(out)).not.toContain(S);
+    expect(out.anchor).toEqual({ selector: "main > section > button", label: "button", offset: { x: 0.5, y: 0.5 } });
+    expect(out.capture).toEqual({ context: expect.objectContaining({ method: "none", privacyMode: true, title: "Register" }), part: { selector: "#m", label: "button", role: "button", box: { page: {}, screenshot: {} } }, files: {} });
+    expect(out.body).toBe("It broke");
+    for (const odd of [{}, { capture: null }, { anchor: 3, capture: { context: 1, part: "x" } }]) expect(() => privateReport(odd)).not.toThrow();
   });
 
   it("holds when the part was cut off anywhere at 8,192 characters", () => {

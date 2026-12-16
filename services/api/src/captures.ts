@@ -15,7 +15,7 @@ import {
 } from "@aws-sdk/client-s3";
 import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import { type Capture, type CaptureFile, cleanAddress, HttpError, keptValue, LIMITS } from "@annotatie/core";
+import { type Capture, type CaptureFile, cleanAddress, HttpError, keptValue, kindOnly, LIMITS, wordlessSelector } from "@annotatie/core";
 import { parseHTML } from "linkedom";
 
 export const FILES: Record<CaptureFile, { name: string; type: string; max: number; encoding?: string }> = {
@@ -27,7 +27,7 @@ export const FILES: Record<CaptureFile, { name: string; type: string; max: numbe
 
 export interface CaptureStore {
   uploadPolicies(siteId: string, itemId: string, files: CaptureFile[]): Promise<Record<string, { url: string; fields: Record<string, string> }>>;
-  confirm(siteId: string, itemId: string, claimed: Record<string, { size: number; sha256: string }>, privacy?: boolean): Promise<{ files: Capture["files"]; notes: string[] }>;
+  confirm(siteId: string, itemId: string, claimed: Record<string, { size: number; sha256: string }>): Promise<{ files: Capture["files"]; notes: string[] }>;
   viewUrl(siteId: string, itemId: string, file: CaptureFile): Promise<string>;
   html(siteId: string, itemId: string): Promise<Buffer>;
   /** The stored bytes of one confirmed file (the MCP server returns images inline). */
@@ -61,7 +61,7 @@ export function s3Captures(bucket: string, s3 = new S3Client({})): CaptureStore 
       return out;
     },
 
-    async confirm(siteId, itemId, claimed, privacy = false) {
+    async confirm(siteId, itemId, claimed) {
       const files: Capture["files"] = {};
       const notes: string[] = [];
       for (const [name, c] of Object.entries(claimed)) {
@@ -82,7 +82,7 @@ export function s3Captures(bucket: string, s3 = new S3Client({})): CaptureStore 
             continue;
           }
           if (f === "html") {
-            const clean = gzipSync(Buffer.from(sanitisePageCopy(gunzipSync(bytes, { maxOutputLength: 40 * 1024 * 1024 }).toString("utf8"), privacy), "utf8"));
+            const clean = gzipSync(Buffer.from(sanitisePageCopy(gunzipSync(bytes, { maxOutputLength: 40 * 1024 * 1024 }).toString("utf8")), "utf8"));
             await s3.send(
               new PutObjectCommand({ Bucket: bucket, Key: key(siteId, itemId, f), Body: clean, ContentType: "text/html; charset=utf-8", ContentEncoding: "gzip" }),
             );
@@ -150,8 +150,34 @@ export function sanitiseReport(body: Record<string, any>, privacy = false): Reco
   if (body.capture && typeof body.capture === "object") {
     const { context, part } = body.capture;
     out.capture = { ...body.capture };
-    if (context) out.capture.context = address(context);
+    if (context && typeof context === "object") {
+      out.capture.context = address(context);
+      delete out.capture.context.privacyMode; // the site's setting decides, not the sender
+    }
     if (part && typeof part.outerHTML === "string") out.capture.part = { ...part, outerHTML: sanitisePart(part.outerHTML, privacy) };
+  }
+  return out;
+}
+
+/**
+ * A report for a site in privacy mode, whatever the widget sent: no files, and of the part only what finds it
+ * again (its selector, its kind in a word, its place and size).
+ */
+// The body is whatever arrived; the service validates it afterwards.
+export function privateReport(body: Record<string, any>): Record<string, any> {
+  const out = sanitiseReport(body, true);
+  const words = (o: any) => ({
+    ...(typeof o.selector === "string" ? { selector: wordlessSelector(o.selector) } : {}),
+    ...(typeof o.label === "string" ? { label: kindOnly(o.label) } : {}),
+  });
+  if (body.anchor && typeof body.anchor === "object") out.anchor = { ...body.anchor, ...words(body.anchor) };
+  if (body.capture && typeof body.capture === "object") {
+    const { context, part } = out.capture;
+    out.capture = {
+      ...(context && typeof context === "object" ? { context: { ...context, method: "none", privacyMode: true } } : { context }),
+      ...(part && typeof part === "object" ? { part: { ...words(part), ...(part.role ? { role: part.role } : {}), box: part.box } } : {}),
+      files: {},
+    };
   }
   return out;
 }

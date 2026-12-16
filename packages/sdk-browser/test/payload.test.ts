@@ -82,7 +82,7 @@ describe.each([false, true])("what leaves the page, with privacy mode %s", (priv
     expect(go.getAttribute("data-testid")).toBe("export");
     expect(go.hasAttribute("data-annotatie-target")).toBe(true);
     expect(part).toMatchObject({ selector: "#go", label: "button “Export this list”", name: "Export this list", text: "Export this list", role: "button" });
-    expect(anchor).toMatchObject({ selector: "#go", label: "button “Export this list”" });
+    expect(anchor).toMatchObject({ selector: "#go", label: privacy ? "button" : "button “Export this list”" });
     expect(r.querySelector("svg")!.getAttribute("viewBox")).toBe("0 0 10 10");
     expect(r.querySelector("#echo")!.textContent).toMatch(/^Saved .+ just now$/);
   });

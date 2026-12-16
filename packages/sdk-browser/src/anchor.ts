@@ -2,7 +2,7 @@
 // readable label ("button “Export this list”"), and the press point inside the part. Pins re-find their
 // part by selector, then by label, else the report is shown as a report on the whole page.
 import type { Anchor } from "@annotatie/core";
-import { cleanAddress } from "@annotatie/core/page-copy";
+import { cleanAddress, kindOnly } from "@annotatie/core/page-copy";
 import { type Blanked, blankedValues, isMaskedLive } from "./capture/blanked.js";
 
 /** Parts report mode can choose (the nearest one around the pointer wins). */
@@ -165,7 +165,7 @@ export function pickPart(target: Element | null): Element | null {
   return tag === "html" || tag === "body" ? null : target;
 }
 
-function stableStep(el: Element, blanked?: Blanked): string | null {
+function stableStep(el: Element, blanked?: Blanked, wordless = false): string | null {
   const holds = (v: string) => !!blanked && blanked.fromLabel(v) !== v;
   const tag = el.tagName.toLowerCase();
   const id = el.getAttribute("id");
@@ -177,7 +177,7 @@ function stableStep(el: Element, blanked?: Blanked): string | null {
   const name = el.getAttribute("name");
   if (name && !holds(name) && /^(input|select|textarea|button|form|fieldset)$/.test(tag)) return `${tag}[name=${attrValue(name)}]`;
   const aria = el.getAttribute("aria-label");
-  if (aria && aria.length <= 80 && !holds(aria) && !isMasked(el)) return `${tag}[aria-label=${attrValue(aria)}]`;
+  if (aria && !wordless && aria.length <= 80 && !holds(aria) && !isMasked(el)) return `${tag}[aria-label=${attrValue(aria)}]`;
   return null;
 }
 
@@ -205,16 +205,17 @@ function count(doc: Document | Element, sel: string): number {
 
 /**
  * A selector chain that matches exactly this element: from the nearest stable ancestor (an id that is
- * not generated, a test id, a field's name, an aria-label), else from `body`. Never through a blanked value.
+ * not generated, a test id, a field's name, an aria-label), else from `body`. Never through a blanked value, and when
+ * `wordless` never through a label.
  */
-export function buildSelector(el: Element, blanked?: Blanked): string {
+export function buildSelector(el: Element, blanked?: Blanked, wordless = false): string {
   const doc = el.ownerDocument;
   const tag = el.tagName.toLowerCase();
   if (tag === "html" || tag === "body") return tag;
   const steps: string[] = [];
   let cur: Element | null = el;
   while (cur && cur !== doc.body && cur !== doc.documentElement) {
-    const stable = stableStep(cur, blanked);
+    const stable = stableStep(cur, blanked, wordless);
     if (stable) {
       const chain = [stable, ...steps].join(" > ");
       if (count(doc, chain) === 1) return chain;
@@ -240,7 +241,7 @@ export function buildAnchor(el: Element, point?: { clientX: number; clientY: num
   const blanked = blankedValues(el.ownerDocument, privacy);
   const r = el.getBoundingClientRect();
   const win = el.ownerDocument.defaultView;
-  const anchor: Anchor = { selector: buildSelector(el, blanked), label: blanked.fromLabel(readableLabel(el)) };
+  const anchor: Anchor = { selector: buildSelector(el, blanked, privacy), label: privacy ? kindOnly(readableLabel(el)) : blanked.fromLabel(readableLabel(el)) };
   if (point && r.width > 0 && r.height > 0) {
     const fx = (point.clientX - r.left) / r.width;
     const fy = (point.clientY - r.top) / r.height;
@@ -277,7 +278,8 @@ export function findAnchor(anchor: Anchor | undefined, doc: Document = document)
       // A selector the browser cannot parse: fall through to the label.
     }
   }
-  if (anchor.label) {
+  // By its words only: "button" alone (a site in privacy mode) could be any button.
+  if (anchor.label?.includes("“")) {
     const all = Array.from(doc.querySelectorAll(SELECTABLE)).slice(0, 8000);
     const same = all.filter((e) => !isWidgetNode(e) && readableLabel(e) === anchor.label);
     if (same.length === 1) return same[0]!;

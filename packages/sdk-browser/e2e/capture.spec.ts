@@ -158,7 +158,7 @@ test("fields stay blank, frames and closed shadow roots stay out, and a long pag
 });
 
 for (const privacy of [false, true]) {
-  test(`a whole report carries no blanked value, with privacy mode ${privacy}`, async ({ page }) => {
+  test(`a whole report carries no blanked value, with privacy mode ${privacy ? "on" : "off"}`, async ({ page }) => {
     const S = "QX77-Fixture";
     await page.route("http://host.test/**", (r) =>
       r.fulfill({
@@ -178,12 +178,12 @@ for (const privacy of [false, true]) {
       await job.shotDone;
       const clone = cap.clonePage(document, { target: null, privacy });
       const svg = cap.viewportSvg(clone, { width: innerWidth, height: innerHeight }, { x: 0, y: 0 });
-      return { copy: job.htmlText!, svg, record: JSON.stringify({ context: job.context, part: job.part }), stage: job.shotStage, files: Object.keys(job.files()).sort() };
+      return { copy: job.htmlText ?? "", svg, record: JSON.stringify({ context: job.context, part: job.part }), stage: job.shotStage, files: Object.keys(job.files()).sort() };
     }, privacy);
     expect(sent.stage).toBe("ready");
-    expect(sent.files).toEqual(["closeup", "html", "page", "pageMarked"]);
+    expect(sent.files).toEqual(privacy ? [] : ["closeup", "html", "page", "pageMarked"]);
     for (const where of ["copy", "svg", "record"] as const) for (const s of [S, "tok-Fixture"]) expect(sent[where], `${s} in ${where}`).not.toContain(s);
-    for (const kept of ["Officials register", "wire:snapshot", "Export", "just now"]) expect(sent.copy).toContain(kept);
+    if (!privacy) for (const kept of ["Officials register", "wire:snapshot", "Export", "just now"]) expect(sent.copy).toContain(kept);
   });
 }
 

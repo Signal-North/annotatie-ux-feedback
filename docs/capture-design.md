@@ -6,6 +6,13 @@
 > (the thread's "Page when reported" panel: what the reviewer sees). **C1–C5 answered 6 Nov 2026 (§11):
 > the capture is always sent, the real screen capture is offered on desktop, there is no covering tool.**
 
+> **Changed 16 Dec 2026 (Richard): privacy mode sends no picture and no page copy.** The text below is the approved design for every
+> other site. For a site in privacy mode: nothing is drawn or copied, the real screen capture is not offered, and the
+> server takes neither file, whatever the widget sends. Of the chosen part only what finds it again goes: its selector
+> (never through a label of the page), its kind in a word ("button"), its place and size. The panel says "This site sends
+> no pictures or page copies." and offers no "See what will be sent"; the portal says the same and shows only the tabs
+> Part and Details.
+
 ## 1. What is captured with every report
 
 Revision 2 kept one thing: a copy of the page's HTML. A report now carries a **capture** of four parts,
@@ -70,7 +77,7 @@ page already shows, which it reads from the browser cache.
 - **No covering tool (C3, 6 Nov 2026).** The reporter has already pointed at the part they mean, so drawing
   boxes over the screenshot adds nothing.
 - **Masking is applied before the preview**, so the preview is what is sent: password fields blank, fields
-  marked `data-annotatie-mask` blank, and with privacy mode on, every form field's text blank. The note
+  marked `data-annotatie-mask` blank. (With privacy mode on there is no capture: note of 16 Dec 2026 above.) The note
   under the thumbnail says which: "Password fields are left blank." / "Password fields and the fields this
   site marks as private are left blank."
 - **In the thread afterwards**: "Sent with this report", the close-up thumbnail and "View" (the same
@@ -162,8 +169,8 @@ the part record.
 
 | Risk | Answer |
 |---|---|
-| Personal data in a screenshot | Masking happens in the DOM clone before drawing, so method A's screenshot is masked exactly as the page copy is. Method B paints solid boxes over the masked parts' boxes before upload and is hidden when privacy mode is on. The reporter sees the preview before sending (§4). Because the capture is always sent (C1), a site that shows sensitive data must mark those fields `data-annotatie-mask` or turn privacy mode on; the SDK install guide says so |
-| Page data outside the fields | An attribute keeps its name, so a reader sees how the page is built, but no value when it can hold data: framework state and bindings, inline code, structured data, hidden fields, unknown `meta` content. Addresses lose the values of sign-in and permission parameters. A blanked field's value is also taken out of labels, titles, addresses and, for fields marked private, the page's sentences. With privacy mode on, only a short list of attributes keeps its value, and no address parameter does. The rules are in `packages/core/src/page-copy.ts`; the widget applies them before anything is sent and the API again on arrival |
+| Personal data in a screenshot | Masking happens in the DOM clone before drawing, so method A's screenshot is masked exactly as the page copy is. Method B paints solid boxes over the masked parts' boxes before upload and is hidden when privacy mode is on. The reporter sees the preview before sending (§4). Because the capture is always sent (C1), a site that shows sensitive data must mark those fields `data-annotatie-mask` or turn privacy mode on, which sends no capture at all (16 Dec 2026); the SDK install guide says so |
+| Page data outside the fields | An attribute keeps its name, so a reader sees how the page is built, but no value when it can hold data: framework state and bindings, inline code, structured data, hidden fields, unknown `meta` content. Addresses lose the values of sign-in and permission parameters, and in privacy mode every parameter's. A blanked field's value is also taken out of labels, titles, addresses and, for fields marked private, the page's sentences. Inside a masked part only a short list of attributes keeps its value. The rules are in `packages/core/src/page-copy.ts`; the widget applies them before anything is sent and the API again on arrival |
 | Stored XSS through the page copy | Rendered only in `<iframe sandbox srcdoc>` with **no** `allow-scripts` and **no** `allow-same-origin` (an opaque origin, `implementation-plan.md` 2.8), plus a CSP meta `default-src 'none'; img-src data:; style-src 'unsafe-inline'`; sanitised in the browser and again on the server (§7) |
 | The copy calling out to the host or a tracker | Cross-origin images are not loaded (§7); the CSP blocks every other fetch; links in the copy are inert (sandbox without `allow-popups`, `allow-top-navigation`) |
 | One site reading another's captures | S3 keys start with the site id taken from the verified token; presigned GETs (5 minutes) are issued only after the same visibility check as the thread |
@@ -204,7 +211,7 @@ Tests:
 
 | # | Question | Answer |
 |---|---|---|
-| C1 | May a reporter leave the capture out? | **No.** Every report carries its capture; no checkbox and no site setting. Privacy is the site's masking (§8) |
+| C1 | May a reporter leave the capture out? | **No.** Every report carries its capture; no checkbox and no site setting. Privacy is the site's masking (§8). **16 Dec 2026:** a site in privacy mode sends none; the reporter still has no choice |
 | C2 | Offer the real screen capture (method B)? | **Yes**, desktop only, behind a link, hidden in privacy mode |
 | C3 | Let the reporter cover part of the screenshot before sending (draw boxes)? | **No.** They have already clicked the part they mean; covering is overkill. Not planned |
 | C4 | Screenshot of the visible part only, or the whole scrolled page? | **Visible part only**, as recommended: it is what they saw, and the page copy holds the rest |

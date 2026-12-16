@@ -79,6 +79,18 @@ export function cleanAddress(url: string, privacy = false): string {
   return base + query + (hashAt < 0 ? "" : `#${hash}`);
 }
 
+/** What every screen says where a picture or a page copy would be. */
+export const NO_CAPTURE_WORDS = "This site sends no pictures or page copies.";
+
+/** A part's label without the page's words: "button “Save”" is a "button". For sites in privacy mode. */
+export function kindOnly(label: string): string {
+  const kind = label.split("“")[0]!.trim();
+  return /^[a-z]+( [a-z]+){0,2}$/.test(kind) ? kind : "part";
+}
+
+/** A selector without steps that quote a label of the page. */
+export const wordlessSelector = (selector: string): string => selector.replace(/\[aria-label="(?:\\.|[^"\\])*"\]/g, "");
+
 export interface AttributeOwner {
   /** Lower case. */
   tag: string;

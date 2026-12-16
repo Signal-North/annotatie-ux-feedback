@@ -127,6 +127,7 @@ export const STYLES = String.raw`
 
 /* The capture block (RW-1a) */
 .cap { border: 1px solid var(--ann-border-divider); border-radius: var(--ann-radius-lg); padding: 12px; display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 4px 12px; align-items: start; }
+.cap.nopic { grid-template-columns: minmax(0, 1fr); }
 .cap h3 { font-size: 14px; line-height: 20px; font-weight: 600; grid-column: 1 / -1; }
 .cap .thumb { grid-row: span 5; width: 112px; height: 72px; border: 1px solid var(--ann-border-chrome); border-radius: var(--ann-radius-md); overflow: hidden; background: var(--ann-surface); padding: 0; cursor: zoom-in; display: grid; place-items: center; color: var(--ann-text-muted); font-size: 12px; }
 .cap .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }

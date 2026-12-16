@@ -198,6 +198,46 @@ describe("portal and widget over HTTP", () => {
   });
 });
 
+describe("a site in privacy mode", () => {
+  it("takes no picture, no page copy and no words of the part, whatever the widget sends", async () => {
+    const tok = await portal();
+    const site = (await call("POST", "/api/sites", { token: tok, body: { name: "Quiet Shop", origins: [SHOP] } })).body;
+    const wt = await widgetTok(site.id);
+    const send = () =>
+      call("POST", "/api/w/items", {
+        token: wt,
+        origin: SHOP,
+        body: {
+          body: "It broke",
+          page: { url: `${SHOP}/cart?who=Words`, path: "/cart" },
+          anchor: { selector: 'main > button[aria-label="Words"]', label: "button “Words”" },
+          capture: {
+            context: { url: `${SHOP}/cart?who=Words`, viewport: { width: 390, height: 844 }, method: "dom" },
+            part: { selector: "button", label: "button “Words”", name: "Words", text: "Words", outerHTML: "<button>Words</button>", box: {} },
+            files: { page: { size: 10 }, pageMarked: { size: 10 }, closeup: { size: 10 }, html: { size: 5 } },
+          },
+        },
+      });
+    const files = { page: { size: 10, sha256: "x" }, html: { size: 5, sha256: "y" } };
+
+    // Turned on between a report and its files: they are not taken either.
+    const before = await send();
+    expect(Object.keys(before.body.uploads)).toHaveLength(4);
+    expect((await call("PATCH", `/api/sites/${site.id}`, { token: tok, body: { privacyMode: true } })).status).toBe(200);
+    const late = await call("POST", `/api/w/items/${before.body.item.id}/capture`, { token: wt, origin: SHOP, body: { files } });
+    expect(late.body.capture.files).toEqual({});
+
+    const created = await send();
+    expect(created.status).toBe(201);
+    expect(created.body.uploads).toEqual({});
+    expect(JSON.stringify(created.body.item)).not.toContain("Words");
+    expect(created.body.item).toMatchObject({ anchor: { selector: "main > button", label: "button" }, capture: { files: {}, context: { method: "none", privacyMode: true } } });
+    const id = created.body.item.id;
+    expect((await call("POST", `/api/w/items/${id}/capture`, { token: wt, origin: SHOP, body: { files } })).body.capture.files).toEqual({});
+    for (const f of ["page", "html"]) expect((await call("GET", `/api/sites/${site.id}/items/${id}/capture/${f}`, { token: tok })).status).toBe(404);
+  });
+});
+
 describe("page copy sanitising (server side)", () => {
   it("removes scripts, handlers, javascript: and data:text/html URLs, frames and base", () => {
     const dirty = `<!doctype html><html><head><base href="https://evil/"><meta http-equiv="refresh" content="0;url=https://evil"><link rel="stylesheet" href="https://evil/x.css"><script>alert(1)</script></head>

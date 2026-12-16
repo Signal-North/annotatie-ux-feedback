@@ -1,7 +1,7 @@
 // capture-design.md §1–§4: everything sent with a report, taken at the moment the part is chosen and
 // finished in the background while the reporter types.
 import type { CaptureContext, CaptureFile, PartRecord, Rect } from "@annotatie/core";
-import { cleanAddress } from "@annotatie/core/page-copy";
+import { cleanAddress, kindOnly } from "@annotatie/core/page-copy";
 import { accessibleName, buildSelector, readableLabel } from "../anchor.js";
 import { type Blanked, blankedValues, fieldIsMasked, MASK_ATTR } from "./blanked.js";
 import { clonePage, serializeCopy, viewportSvg, type PageClone } from "./clone.js";
@@ -48,6 +48,20 @@ function implicitRole(el: Element): string | undefined {
 
 const rectOf = (r: DOMRect): Rect => ({ x: r.left, y: r.top, width: r.width, height: r.height });
 const round = (r: Rect): Rect => ({ x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) });
+
+/** Of the part, only what finds it again: for a site in privacy mode. */
+function partPlace(live: Element, viewportRect: Rect, scroll: { x: number; y: number }, blanked: Blanked): PartRecord {
+  const role = implicitRole(live);
+  return {
+    selector: buildSelector(live, blanked, true),
+    label: kindOnly(readableLabel(live)),
+    box: {
+      page: round({ ...viewportRect, x: viewportRect.x + scroll.x, y: viewportRect.y + scroll.y }),
+      screenshot: round(viewportRect),
+    },
+    ...(role ? { role } : {}),
+  };
+}
 
 /** The facts about the part an agent reads first (capture-design.md §1, "Part record"). */
 export function partRecord(live: Element, copy: Element | null, viewportRect: Rect, scroll: { x: number; y: number }, shotScale: number, privacy = false, blanked: Blanked = blankedValues(live.ownerDocument, privacy)): PartRecord {
@@ -119,6 +133,8 @@ export class CaptureJob {
   shotStage: Stage = "working";
   readonly copyDone: Promise<void>;
   readonly shotDone: Promise<void>;
+  /** False for a site in privacy mode: nothing of the page is copied or drawn, here or later. */
+  readonly sendsCapture: boolean;
   private readonly clone: PageClone | null;
   private readonly viewportRect: Rect | null;
   private listeners = new Set<() => void>();
@@ -145,6 +161,16 @@ export class CaptureJob {
     if (opts.route) this.context.route = blanked.fromLabel(opts.route);
     if (opts.buildId) this.context.buildId = opts.buildId;
     this.viewportRect = opts.target ? rectOf(opts.target.getBoundingClientRect()) : null;
+    this.sendsCapture = !opts.privacy;
+    if (opts.privacy) {
+      this.context.method = "none";
+      this.context.privacyMode = true;
+      if (opts.target && this.viewportRect) this.part = partPlace(opts.target, this.viewportRect, scroll, blanked);
+      this.clone = null;
+      this.copyStage = this.shotStage = "ready";
+      this.copyDone = this.shotDone = Promise.resolve();
+      return;
+    }
 
     // The copy is taken now, synchronously: the page as it was when the part was chosen.
     let clone: PageClone | null = null;
@@ -254,6 +280,7 @@ export class CaptureJob {
 
   /** Method B. Resolves true when the real capture replaced the drawn one. */
   async useScreen(hide: () => void, show: () => void): Promise<boolean> {
+    if (!this.sendsCapture) return false;
     try {
       const { canvas, scale: frameScale } = await grabTabFrame(this.win, hide, show);
       // Paint masks at the frame's own scale, then bring it to ≤ 2× and ≤ 2,560 px.
