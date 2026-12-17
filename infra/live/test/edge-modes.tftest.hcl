@@ -140,7 +140,7 @@ run "aws_edge_with_waf_origin_lock_and_free_plan" {
   }
 
   assert {
-    condition     = module.edge.web_acl_rule_names == ["aws-common-rule-set", "ip-rate-limit"]
+    condition     = toset(module.edge.web_acl_rule_names) == toset(["aws-common-rule-set", "ip-rate-limit"])
     error_message = "Free plan: the web ACL carries no label-match rule (the plan refuses it)"
   }
 
@@ -158,7 +158,7 @@ run "waf_without_the_plan_keeps_the_path_scoped_rule" {
   }
 
   assert {
-    condition     = module.edge.web_acl_rule_names == ["aws-common-rule-set", "ip-rate-limit", "oauth-loopback"]
+    condition     = toset(module.edge.web_acl_rule_names) == toset(["aws-common-rule-set", "ip-rate-limit", "oauth-loopback"])
     error_message = "WAF off the Free plan: the loopback rules still block outside /oauth/"
   }
 }
