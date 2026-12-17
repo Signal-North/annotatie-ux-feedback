@@ -90,6 +90,7 @@ variables {
   origin_secret_rotated       = ""
   cloudfront_free_plan        = false
   cloudfront_free_plan_layout = false
+  cloudfront_ipv6             = true
 }
 
 run "defaults_are_todays_cloudflare_edge" {
@@ -160,6 +161,21 @@ run "waf_without_the_plan_keeps_the_path_scoped_rule" {
   assert {
     condition     = toset(module.edge.web_acl_rule_names) == toset(["aws-common-rule-set", "ip-rate-limit", "oauth-loopback"])
     error_message = "WAF off the Free plan: the loopback rules still block outside /oauth/"
+  }
+}
+
+run "aws_edge_ipv4_only_has_no_aaaa" {
+  command = plan
+
+  variables {
+    edge_provider   = "aws"
+    route53_zone    = "example.com"
+    cloudfront_ipv6 = false
+  }
+
+  assert {
+    condition     = toset(keys(aws_route53_record.site)) == toset(["A"])
+    error_message = "IPv4 only: an A alias and no AAAA"
   }
 }
 
