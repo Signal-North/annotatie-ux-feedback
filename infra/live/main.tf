@@ -15,6 +15,7 @@ module "edge" {
   route53_zone            = var.route53_zone
   rate_limit_per_5min     = var.waf_rate_limit_per_5min
   common_rules_count_only = var.waf_common_rules_count_only
+  oauth_loopback_rules    = var.waf_oauth_loopback_rules
   providers = {
     aws = aws.us_east_1
   }
