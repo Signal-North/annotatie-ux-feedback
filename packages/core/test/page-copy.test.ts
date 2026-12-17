@@ -17,6 +17,11 @@ describe("the value an attribute keeps in a page copy", () => {
     ["button", "title", "Opens a menu"], ["div", "data-state", "open"], ["div", "data-testid", "list"], ["input", "placeholder", "Search"], ["input", "value", "typed"], ["a", "href", "/list?page=2#top"],
   ])("keeps %s %s", (tag, name, value) => expect(kept(tag, name, value)).toBe(value));
 
+  it("keeps a namespace only when it is one of the W3C's", () => {
+    expect(kept("svg", "xmlns", "http://www.w3.org/2000/svg")).toBe("http://www.w3.org/2000/svg");
+    for (const n of ["xmlns", "xmlns:wire", "xmlns:ed"]) expect(kept("svg", n, "http://other.test/x")).toBe("");
+  });
+
   it("keeps a style without the custom properties in it", () => {
     expect(kept("div", "style", "--ref: 'x; y'; color:red;--b:2;margin:0")).toBe("color:red;margin:0");
   });

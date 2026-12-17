@@ -103,6 +103,7 @@ export function keptValue(owner: AttributeOwner, attribute: string, value: strin
   const name = attribute.toLowerCase();
   if (name.startsWith("data-annotatie")) return value;
   if (!PLAIN_NAME.test(name) && !XML_OWN.test(name)) return ""; // `@click`, `:value`, `wire:model`, `[value]`
+  if (name.startsWith("xmlns")) return /^http:\/\/www\.w3\.org\/[\w/.-]+$/.test(value) ? value : "";
   if (name === "value") {
     const type = (owner.get("type") ?? "").toLowerCase();
     if (owner.tag === "input") {

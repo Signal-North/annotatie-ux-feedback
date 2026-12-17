@@ -472,6 +472,8 @@ function fitForXml(root: HTMLElement): void {
     for (const a of Array.from(el.attributes)) {
       // A namespaced attribute (xlink:href) is declared by the serialiser; a plain `xmlns` would be written twice.
       if (!a.namespaceURI && (!XML_NAME.test(a.name) || a.name === "xmlns")) el.removeAttributeNode(a);
+      // A prefix may not be bound to nothing: an editor's own namespace, its address left out.
+      else if (a.name.startsWith("xmlns") && !a.value) el.removeAttributeNode(a);
     }
     if (!XML_NAME.test(el.tagName) && el !== root) {
       const ns = el.namespaceURI;

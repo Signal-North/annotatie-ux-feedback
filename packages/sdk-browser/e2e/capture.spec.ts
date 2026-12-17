@@ -78,6 +78,17 @@ for (const name of NAMES) {
   });
 }
 
+test("a drawing saved by an editor, with a namespace of its own, is drawn", async ({ page }) => {
+  await show(page, `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:ed="http://editor.test/ns" ed:name="x" width="40" height="40"><rect width="40" height="40" fill="#0a0"/></svg>`);
+  await page.evaluate(() => {
+    const svg = document.querySelector("svg")!;
+    svg.setAttributeNS("http://www.w3.org/2000/xmlns/", "xmlns:own", "http://editor.test/own");
+  });
+  const { fault, png } = await draw(page);
+  expect(fault).toBeNull();
+  expect(await differing(page, png)).toBeLessThan(10);
+});
+
 test("an element name and characters XML refuses do not stop the picture", async ({ page }) => {
   await show(page, `<p>Pasted <o:p style="color:red">from Word</o:p> <span id="t"></span></p><svg width="20" height="20" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><defs><rect id="r" width="20" height="20"/></defs><use xlink:href="#r"/></svg>`);
   await page.evaluate(() => {
