@@ -5,7 +5,7 @@ import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from "
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { JWTVerifyGetKey } from "jose";
 import { HttpError } from "@annotatie/core";
-import { type AgentPrincipal, bearer, Db, jwksFor, makePushNotifier, mcpPrincipal, Service, verifyJwt } from "@annotatie/store";
+import { type AgentPrincipal, bearer, Db, jwksFor, makePushNotifier, mcpPrincipal, originCheck, originRefusal, Service, verifyJwt } from "@annotatie/store";
 import { s3Captures } from "@annotatie/api/src/captures.js";
 import { createMcpServer, type McpDeps } from "./server.js";
 
@@ -73,6 +73,7 @@ export function createMcpApp(deps: McpAppDeps) {
 let app: ReturnType<typeof createMcpApp> | undefined;
 
 export async function handler(event: APIGatewayProxyEventV2): Promise<Result> {
+  if (!originCheck(event)) return originRefusal(event);
   const baseUrl = process.env.ANNOTATIE_BASE_URL ?? "https://annotatie.consulteasy.co.uk";
   if (!app) {
     const svc: Service = new Service(new Db(process.env.TABLE_NAME ?? "annotatie-data"), {

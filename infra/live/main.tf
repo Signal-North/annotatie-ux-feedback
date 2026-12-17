@@ -7,10 +7,18 @@ locals {
   boundary_arn = "arn:${data.aws_partition.current.partition}:iam::${local.account_id}:policy/${local.name}-boundary"
 }
 
+# The certificate, its DNS validation (Cloudflare or Route 53: edge_provider) and the optional web ACL.
 module "edge" {
-  source          = "../modules/edge"
-  domain_name     = var.domain_name
-  cloudflare_zone = var.cloudflare_zone
+  source                  = "../modules/edge"
+  edge_provider           = var.edge_provider
+  name                    = local.name
+  domain_name             = var.domain_name
+  cloudflare_zone         = var.cloudflare_zone
+  route53_zone            = var.route53_zone
+  waf_enabled             = var.waf_enabled
+  rate_limit_per_5min     = var.waf_rate_limit_per_5min
+  common_rules_count_only = var.waf_common_rules_count_only
+  oauth_loopback_rules    = var.waf_oauth_loopback_rules
   providers = {
     aws = aws.us_east_1
   }
@@ -37,6 +45,28 @@ locals {
     AUTO_APPROVE_ALLOWED = var.auto_approve_allowed ? "true" : "false"
   }
   secrets_arn = "arn:${data.aws_partition.current.partition}:ssm:${var.aws_region}:${local.account_id}:parameter/${local.name}/auth/*"
+  # With origin_lock, the Lambdas behind the HTTP API refuse requests without CloudFront's origin header.
+  edge_env = var.origin_lock ? merge(local.app_env, { ORIGIN_SECRET = random_password.origin[0].result }) : local.app_env
+}
+
+# Origin lock (origin_lock, off by default): CloudFront sends this to the API origin as x-origin-verify. It is
+# generated here, never written to a file; it lives in the encrypted, private state bucket and in the
+# CloudFront and Lambda configuration, and is marked sensitive so plans and logs do not print it.
+resource "random_password" "origin" {
+  count   = var.origin_lock ? 1 : 0
+  length  = 48
+  special = false
+
+  # Change origin_secret_rotated to rotate the secret on the next deploy.
+  keepers = {
+    rotated = var.origin_secret_rotated
+  }
+}
+
+# Deployments that had the origin lock before it became a switch held exactly one secret here.
+moved {
+  from = random_password.origin
+  to   = random_password.origin[0]
 }
 
 # ---------------------------------------------------------------- what each Lambda may touch
@@ -110,7 +140,7 @@ module "auth" {
   boundary_arn = local.boundary_arn
   bundle_dir   = "${path.root}/${var.dist_dir}/lambda/auth"
   build_sha    = var.build_sha
-  environment  = local.app_env
+  environment  = local.edge_env
   policy_json  = data.aws_iam_policy_document.table.json
   memory_size  = 512
 }
@@ -121,7 +151,7 @@ module "mcp" {
   boundary_arn = local.boundary_arn
   bundle_dir   = "${path.root}/${var.dist_dir}/lambda/mcp"
   build_sha    = var.build_sha
-  environment  = local.app_env
+  environment  = local.edge_env
   policy_json  = data.aws_iam_policy_document.mcp.json
   memory_size  = 512
   timeout      = 15
@@ -145,7 +175,7 @@ module "api" {
   bundle_dir           = "${path.root}/${var.dist_dir}/lambda/api"
   build_sha            = var.build_sha
   reserved_concurrency = var.api_reserved_concurrency
-  environment          = local.app_env
+  environment          = local.edge_env
   policy_json          = data.aws_iam_policy_document.api.json
   extra_routes = {
     auth = {
@@ -223,9 +253,37 @@ module "cdn" {
   static_bucket_regional_dns = module.static.bucket_regional_domain_name
   api_origin_domain          = module.api.origin_domain
   captures_origin            = "https://${module.data.captures_regional_domain}"
+  web_acl_arn                = module.edge.web_acl_arn
+  origin_lock                = var.origin_lock
+  origin_secret              = var.origin_lock ? random_password.origin[0].result : ""
+  # The Free plan refuses any price class but PriceClass_All; without it, today's PriceClass_100.
+  price_class = var.cloudfront_free_plan ? "PriceClass_All" : "PriceClass_100"
 
   # Five behaviours, AWS-managed policies only, headers from a CloudFront Function (README: CloudFront Free plan).
-  cloudfront_free_plan_layout = var.cloudfront_free_plan_layout
+  # Subscribing to the plan always brings the layout: the plan needs a distribution shaped for it.
+  cloudfront_free_plan_layout = var.cloudfront_free_plan || var.cloudfront_free_plan_layout
+}
+
+# CloudFront flat-rate Free plan for the one distribution and its web ACL (cloudfront_free_plan, off by default):
+# an account has at most three Free plans, and a subscribed distribution can neither drop its web ACL nor be
+# deleted until the plan is cancelled. FREE activates at once; approval_mode is left unset (provider #50494).
+resource "aws_pricingplanmanager_subscription" "cdn" {
+  count         = var.cloudfront_free_plan ? 1 : 0
+  provider      = aws.us_east_1
+  plan_family   = "CloudFront"
+  plan_tier     = "FREE"
+  resource_arns = [module.cdn.distribution_arn, module.edge.web_acl_arn]
+
+  # The distribution must already have the Free-plan layout (the module's input is the OR above); this edge makes
+  # the ordering explicit so the subscription never races a distribution update.
+  depends_on = [module.cdn]
+
+  lifecycle {
+    precondition {
+      condition     = var.waf_enabled
+      error_message = "cloudfront_free_plan needs waf_enabled: the plan covers a distribution together with its web ACL."
+    }
+  }
 }
 
 # Let only this distribution read the static bucket (OAC).
@@ -268,8 +326,9 @@ resource "aws_s3_bucket_policy" "static" {
   policy = data.aws_iam_policy_document.static_read.json
 }
 
-# annotatie.consulteasy.co.uk -> CloudFront, DNS only (grey cloud).
+# edge_provider = "cloudflare": the hostname -> CloudFront, DNS only (grey cloud).
 resource "cloudflare_dns_record" "site" {
+  count   = var.edge_provider == "cloudflare" ? 1 : 0
   zone_id = module.edge.cloudflare_zone_id
   name    = var.domain_name
   type    = "CNAME"
@@ -277,6 +336,27 @@ resource "cloudflare_dns_record" "site" {
   ttl     = 300
   proxied = var.cloudflare_proxied
   comment = "Annotatie, managed by OpenTofu"
+}
+
+# Deployments made before edge_provider existed had exactly one Cloudflare record here.
+moved {
+  from = cloudflare_dns_record.site
+  to   = cloudflare_dns_record.site[0]
+}
+
+# edge_provider = "aws": the hostname -> CloudFront as A and AAAA aliases (the distribution has IPv6 on) in the
+# existing Route 53 zone.
+resource "aws_route53_record" "site" {
+  for_each = var.edge_provider == "aws" ? toset(["A", "AAAA"]) : toset([])
+  zone_id  = module.edge.route53_zone_id
+  name     = var.domain_name
+  type     = each.key
+
+  alias {
+    name                   = module.cdn.distribution_domain_name
+    zone_id                = module.cdn.distribution_hosted_zone_id
+    evaluate_target_health = false
+  }
 }
 
 module "observability" {

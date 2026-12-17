@@ -7,6 +7,12 @@ locals {
   name         = "annotatie"
   state_bucket = "${local.name}-tfstate-${local.account_id}"
   repo_full    = "${var.github_owner}/${var.github_repo}"
+
+  # The edge's permissions and workflow variables (variables.tf: edge_provider, edge_waf_permissions).
+  edge_provider   = coalesce(var.edge_provider, var.route53_zone != null ? "aws" : "cloudflare")
+  edge_cloudflare = local.edge_provider == "cloudflare"
+  edge_aws        = local.edge_provider == "aws"
+  edge_waf        = coalesce(var.edge_waf_permissions, local.edge_aws)
 }
 
 # Refuse to bootstrap the wrong account (your default profile may point elsewhere).
@@ -107,6 +113,16 @@ resource "aws_budgets_budget" "monthly" {
   limit_amount = tostring(var.monthly_budget_usd)
   limit_unit   = "USD"
   time_unit    = "MONTHLY"
+
+  # In an account shared with other workloads, count only this platform's spend. The tag counts only
+  # once it is activated as a cost-allocation tag in Billing.
+  dynamic "cost_filter" {
+    for_each = var.budget_filter_by_project_tag ? [1] : []
+    content {
+      name   = "TagKeyValue"
+      values = [format("user:project$%s", local.name)] # user:project$annotatie
+    }
+  }
 
   notification {
     comparison_operator        = "GREATER_THAN"

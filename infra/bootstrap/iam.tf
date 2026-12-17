@@ -1,6 +1,13 @@
 # GitHub Actions reaches AWS by OIDC: no access keys exist, so GitHub holds no AWS secret.
 
+# An account holds one provider per URL: reuse an existing one rather than collide with it.
+data "aws_iam_openid_connect_provider" "github" {
+  count = var.create_github_oidc_provider ? 0 : 1
+  url   = "https://token.actions.githubusercontent.com"
+}
+
 resource "aws_iam_openid_connect_provider" "github" {
+  count          = var.create_github_oidc_provider ? 1 : 0
   url            = "https://token.actions.githubusercontent.com"
   client_id_list = ["sts.amazonaws.com"]
   # AWS validates GitHub's certificate chain itself; these are kept for older tooling.
@@ -11,8 +18,14 @@ resource "aws_iam_openid_connect_provider" "github" {
   depends_on = [terraform_data.account_guard]
 }
 
+# Bootstraps made before create_github_oidc_provider existed created exactly one provider here.
+moved {
+  from = aws_iam_openid_connect_provider.github
+  to   = aws_iam_openid_connect_provider.github[0]
+}
+
 locals {
-  oidc_arn         = aws_iam_openid_connect_provider.github.arn
+  oidc_arn         = var.create_github_oidc_provider ? aws_iam_openid_connect_provider.github[0].arn : data.aws_iam_openid_connect_provider.github[0].arn
   boundary_arn     = "arn:${local.partition}:iam::${local.account_id}:policy/${local.name}-boundary"
   protected_roles  = "arn:${local.partition}:iam::${local.account_id}:role/${local.name}-gh-*"
   app_role_pattern = "arn:${local.partition}:iam::${local.account_id}:role/${local.name}-*"
@@ -134,6 +147,7 @@ resource "aws_iam_role_policy" "plan_state" {
 }
 
 resource "aws_iam_role_policy" "plan_cf" {
+  count  = local.edge_cloudflare ? 1 : 0
   name   = "cloudflare-read-token"
   role   = aws_iam_role.plan.id
   policy = data.aws_iam_policy_document.cf_read_token.json
@@ -149,6 +163,7 @@ data "aws_iam_policy_document" "plan_no_edit_token" {
 }
 
 resource "aws_iam_role_policy" "plan_no_edit_token" {
+  count  = local.edge_cloudflare ? 1 : 0
   name   = "deny-cloudflare-edit-token"
   role   = aws_iam_role.plan.id
   policy = data.aws_iam_policy_document.plan_no_edit_token.json
@@ -191,14 +206,43 @@ resource "aws_iam_policy" "boundary" {
 data "aws_iam_policy_document" "deploy" {
   statement {
     sid = "ReadEverythingNeededToPlan"
-    actions = [
+    actions = concat([
       "lambda:Get*", "lambda:List*", "apigateway:GET", "cloudfront:Get*", "cloudfront:List*",
       "acm:Describe*", "acm:List*", "acm:GetCertificate", "logs:Describe*", "logs:List*", "logs:ListTagsForResource",
       "dynamodb:Describe*", "dynamodb:List*", "s3:ListAllMyBuckets", "cloudwatch:Describe*", "cloudwatch:List*",
       "sns:Get*", "sns:List*", "scheduler:Get*", "scheduler:List*", "iam:Get*", "iam:List*", "ssm:DescribeParameters",
       "sts:GetCallerIdentity", "budgets:View*", "tag:GetResources",
-    ]
+      ], local.edge_aws ? [
+      "route53:GetHostedZone", "route53:ListHostedZones", "route53:ListHostedZonesByName",
+      "route53:ListResourceRecordSets", "route53:GetChange", "route53:ListTagsForResource",
+      ] : [], local.edge_waf ? [
+      "wafv2:Get*", "wafv2:List*", "wafv2:Describe*", "wafv2:CheckCapacity",
+    ] : [])
     resources = ["*"]
+  }
+
+  # The edge's Route 53 records (edge_provider = "aws"), and the WAF web ACL and the CloudFront flat-rate plan
+  # subscription (edge_waf_permissions). Added unscoped like the statement below; an account owner who shares
+  # the account scopes them in their own change.
+  dynamic "statement" {
+    for_each = local.edge_aws || local.edge_waf ? [1] : []
+    content {
+      sid = "EdgeDnsWafPlan"
+      actions = concat(local.edge_aws ? [
+        "route53:ChangeResourceRecordSets",
+        ] : [], local.edge_waf ? [
+        "wafv2:CreateWebACL", "wafv2:UpdateWebACL", "wafv2:DeleteWebACL",
+        "wafv2:TagResource", "wafv2:UntagResource",
+        "pricingplanmanager:CreateSubscription", "pricingplanmanager:UpdateSubscription",
+        "pricingplanmanager:CancelSubscription", "pricingplanmanager:GetSubscription",
+        "pricingplanmanager:ListSubscriptions", "pricingplanmanager:TagResource",
+        "pricingplanmanager:UntagResource", "pricingplanmanager:ListTagsForResource",
+        # Read-only checks AWS makes as the caller before it subscribes a distribution: past usage, the
+        # account's free-tier plan, and Shield Advanced (the list in the managed policy CloudFrontFullAccess).
+        "cloudwatch:GetMetricData", "freetier:GetAccountPlanState", "shield:ListProtections",
+      ] : [])
+      resources = ["*"]
+    }
   }
 
   statement {
@@ -316,9 +360,26 @@ resource "aws_iam_role_policy" "deploy_state" {
 }
 
 resource "aws_iam_role_policy" "deploy_cf" {
+  count  = local.edge_cloudflare ? 1 : 0
   name   = "cloudflare-edit-token"
   role   = aws_iam_role.deploy.id
   policy = data.aws_iam_policy_document.cf_edit_token.json
+}
+
+# Bootstraps made before edge_provider existed had exactly one of each Cloudflare token policy.
+moved {
+  from = aws_iam_role_policy.plan_cf
+  to   = aws_iam_role_policy.plan_cf[0]
+}
+
+moved {
+  from = aws_iam_role_policy.plan_no_edit_token
+  to   = aws_iam_role_policy.plan_no_edit_token[0]
+}
+
+moved {
+  from = aws_iam_role_policy.deploy_cf
+  to   = aws_iam_role_policy.deploy_cf[0]
 }
 
 resource "aws_iam_role_policy" "deploy_deny_data" {

@@ -47,6 +47,48 @@ variable "monthly_budget_usd" {
   default     = 5
 }
 
+variable "budget_filter_by_project_tag" {
+  description = "Count only spend tagged project = annotatie (for a shared account; activate the tag in Billing first)."
+  type        = bool
+  default     = false
+}
+
+variable "create_github_oidc_provider" {
+  description = "Create the account's GitHub OIDC provider. Set false when the account already has one (it is then read, not managed)."
+  type        = bool
+  default     = true
+}
+
+variable "edge_provider" {
+  description = "Where the hostname's DNS lives, as in infra/live: \"cloudflare\" (the Cloudflare token parameters and their policies) or \"aws\" (Route 53 permissions for the deploy role, ROUTE53_ZONE for the workflows). null = \"aws\" when route53_zone is set, else \"cloudflare\"."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.edge_provider == null || contains(["cloudflare", "aws"], coalesce(var.edge_provider, "cloudflare"))
+    error_message = "edge_provider must be \"cloudflare\" or \"aws\"."
+  }
+  validation {
+    condition     = var.edge_provider != "aws" || var.route53_zone != null
+    error_message = "edge_provider = \"aws\" needs route53_zone."
+  }
+}
+
+variable "edge_waf_permissions" {
+  description = "Let the deploy role manage the WAF web ACL and the CloudFront flat-rate plan subscription (infra/live waf_enabled, cloudfront_free_plan). null = with the AWS edge only."
+  type        = bool
+  default     = null
+}
+
+variable "route53_zone" {
+  description = "edge_provider = \"aws\": the existing public Route 53 hosted zone (in this account) that holds domain_name."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.route53_zone == null || endswith(var.domain_name, ".${coalesce(var.route53_zone, "-")}")
+    error_message = "domain_name must be a name inside route53_zone."
+  }
+}
+
 variable "domain_name" {
   description = "The platform's hostname."
   type        = string
@@ -54,7 +96,7 @@ variable "domain_name" {
 }
 
 variable "cloudflare_zone" {
-  description = "The Cloudflare zone that holds domain_name."
+  description = "edge_provider = \"cloudflare\": the Cloudflare zone that holds domain_name."
   type        = string
   default     = "consulteasy.co.uk"
 }

@@ -30,7 +30,7 @@ Fixed means it's charged whether or not anyone uses the system. Each one has a d
 | C-3 | ~~Route 53 hosted zone~~ | ~~$0.50 / month~~ → **$0** | — | **Removed:** DNS is on Cloudflare Free | — |
 | C-4 | ~~Domain registration~~ | → **$0** | — | **Removed:** you already own `consulteasy.co.uk` | — |
 | C-5 | ~~Changing the domain later~~ | — | — | **Removed:** the platform starts on its final domain, so the OAuth issuer and passkeys never move | — |
-| C-6 | **AWS WAF** (rate limiting, bot rules) | **$5.00 / month per web ACL** + $1 per rule | No | **Not used.** Use API Gateway throttling (free) + per-site/per-user limits held in DynamoDB + Lambda reserved concurrency as a hard ceiling (free) | Cloudflare's proxy has free DDoS protection and one free rate-limiting rule (§5, option B), at $0 instead of ≥ $6/month |
+| C-6 | **AWS WAF** (rate limiting, bot rules) | **$5.00 / month per web ACL** + $1 per rule | No | **Not used by default** (an all-AWS deployment may opt in with `waf_enabled`, §7). Use API Gateway throttling (free) + per-site/per-user limits held in DynamoDB + Lambda reserved concurrency as a hard ceiling (free) | Cloudflare's proxy has free DDoS protection and one free rate-limiting rule (§5, option B), at $0 instead of ≥ $6/month |
 | C-7 | **Secrets Manager** | $0.40 / month per secret | No | **Not used.** SSM Parameter Store standard tier (free) | — |
 | C-8 | **CloudWatch alarms** | $0.10 / month per alarm beyond the 10 always-free | No | **≤ 5 alarms** (API 5xx, Lambda errors, throttles, DynamoDB system errors, budget). Inside the free 10 | Drop alarms, rely on the AWS Budget email |
 | C-9 | **CloudWatch dashboards** | $3.00 / month each beyond 3 free | No | **None.** The board shows health; logs go to Logs Insights on demand | — |
@@ -124,9 +124,20 @@ fees and, where a web ACL is wanted anyway, its $5 + $1/rule a month (C-6).
 | AWS-managed response-headers policies only | 2 custom (`annotatie-static`, `annotatie-sdk`) | none custom: a viewer-response CloudFront Function sets the same headers, from the same map |
 | AWS-managed cache and origin-request policies only | already managed | already managed |
 
-**The deployer's concern, not this repository's:** the subscription itself, the CLOUDFRONT-scope web ACL
-the plan requires (one per distribution, never shared; it can't be removed while subscribed), and any
-origin lock. A subscribed distribution can't be deleted until the plan is cancelled; a Free plan cancels
-at once. The layout switch costs nothing on its own and is off by default.
+**The subscription itself** is the switch `cloudfront_free_plan` (§7), off by default. It needs the
+CLOUDFRONT-scope web ACL the plan requires (`waf_enabled`; one per distribution, never shared; it can't be
+removed while subscribed). A subscribed distribution can't be deleted until the plan is cancelled; a Free
+plan cancels at once. The layout switch costs nothing on its own and is off by default.
 
 Source: [CloudFront flat-rate pricing plans](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/flat-rate-pricing-plan.html).
+
+## 7. Hosting options: all-AWS edge, WAF, origin lock (added 17 Dec 2026)
+
+All off by default (README: Hosting options); the defaults are §5's Cloudflare edge at $0.
+
+| Switch | Cost | Notes |
+|---|---|---|
+| `edge_provider = "aws"` | $0 here: DNS goes in an **existing** Route 53 hosted zone in the account, looked up, never created, so C-3 is the zone owner's existing $0.50 / month. Queries to alias records pointing at CloudFront are free | No Cloudflare account or token |
+| `waf_enabled = true` | C-6 **used**: one web ACL `annotatie-edge` (AWS common rule set + a per-IP rate rule, logging off), about $7 / month, or $0 inside the flat-rate plan (§6) | The cost guard allows `aws_wafv2_web_acl` only in a plan where `waf_enabled` is `true` |
+| `origin_lock = true` | $0: one custom origin header and a generated secret in state | Whether the Free plan accepts an origin custom header is not documented; AWS refuses the subscription if it does not |
+| `cloudfront_free_plan = true` | $0 (§6) | Needs `waf_enabled`; brings the Free-plan layout and `PriceClass_All`, which the plan requires and which costs nothing more on the plan |

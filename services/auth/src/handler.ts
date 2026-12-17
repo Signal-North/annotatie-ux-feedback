@@ -4,7 +4,7 @@ import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2, Context
 import serverless from "serverless-http";
 import { AGENT_SCOPES, HttpError } from "@annotatie/core";
 import { PORTAL_CLIENT_ID } from "@annotatie/store";
-import { Db, Service } from "@annotatie/store";
+import { Db, originCheck, originRefusal, Service } from "@annotatie/store";
 import { exchangeAssertion, JWT_BEARER } from "./assertion.js";
 import { mountRoutes } from "./app.js";
 import { cookieKeys, signingKey, type SigningKey } from "./keys.js";
@@ -120,6 +120,7 @@ export async function handleAuth(a: App, event: APIGatewayProxyEventV2, context:
 }
 
 export async function handler(event: APIGatewayProxyEventV2, context: Context): Promise<APIGatewayProxyStructuredResultV2> {
+  if (!originCheck(event)) return originRefusal(event);
   app ??= createAuthApp(new Service(new Db(process.env.TABLE_NAME ?? "annotatie-data"), { autoApproveAllowed: process.env.AUTO_APPROVE_ALLOWED !== "false", baseUrl }));
   try {
     return await handleAuth(await app, event, context);

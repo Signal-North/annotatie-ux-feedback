@@ -4,11 +4,15 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "~> 5.80"
+      version = "~> 6.69" # 6.69 adds aws_pricingplanmanager_subscription (cloudfront_free_plan)
     }
     cloudflare = {
       source  = "cloudflare/cloudflare"
       version = "~> 5.0"
+    }
+    random = {
+      source  = "hashicorp/random"
+      version = "~> 3.6"
     }
     archive = {
       source  = "hashicorp/archive"
@@ -39,7 +43,7 @@ provider "aws" {
   }
 }
 
-# CloudFront certificates must live in us-east-1.
+# CloudFront certificates and CLOUDFRONT-scope WAF web ACLs must live in us-east-1.
 provider "aws" {
   alias  = "us_east_1"
   region = "us-east-1"
@@ -48,5 +52,6 @@ provider "aws" {
   }
 }
 
-# Token from CLOUDFLARE_API_TOKEN, which the workflow reads from SSM (never a GitHub secret).
+# Token from CLOUDFLARE_API_TOKEN, which the workflow reads from SSM (never a GitHub secret). With
+# edge_provider = "aws" nothing uses this provider, and it needs no token.
 provider "cloudflare" {}

@@ -2,7 +2,7 @@ name: deploy
 
 # Every push to main deploys to the production environment.
 # GitHub secrets used: none. AWS by OIDC (role trusted only for environment "production",
-# which only main may use); the Cloudflare token is read from SSM.
+# which only main may use); with the Cloudflare edge, the Cloudflare token is read from SSM.
 
 on:
   push:
@@ -65,7 +65,9 @@ jobs:
           role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/annotatie-gh-deploy
           aws-region: ${{ vars.AWS_REGION }}
 
+      # Only the Cloudflare edge (edge_provider = "cloudflare") needs a token; the bootstrap sets the variable then.
       - name: Cloudflare token from SSM
+        if: vars.CF_TOKEN_PARAM != ''
         run: |
           token=$(aws ssm get-parameter --name "${{ vars.CF_TOKEN_PARAM }}" --with-decryption --query Parameter.Value --output text)
           echo "::add-mask::$token"
@@ -73,27 +75,45 @@ jobs:
 
       - name: Plan
         working-directory: infra/live
+        env:
+          # Optional settings, passed only when the repository variable is set, so they never override a
+          # deployment's committed infra/live/deployment.auto.tfvars with an empty value (README: Hosting options).
+          OPT_cloudflare_zone: ${{ vars.CLOUDFLARE_ZONE }}
+          OPT_route53_zone: ${{ vars.ROUTE53_ZONE }}
+          OPT_cloudfront_free_plan: ${{ vars.CLOUDFRONT_FREE_PLAN }}
+          OPT_cloudfront_free_plan_layout: ${{ vars.CLOUDFRONT_FREE_PLAN_LAYOUT }}
         run: |
+          opt=()
+          for v in cloudflare_zone route53_zone cloudfront_free_plan cloudfront_free_plan_layout; do
+            val=$(printenv "OPT_$v" || true)
+            if [ -n "$val" ]; then opt+=(-var "$v=$val"); fi
+          done
           tofu init -input=false \
             -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
             -backend-config="region=${{ vars.AWS_REGION }}"
           tofu plan -input=false -out=tfplan \
             -var "aws_region=${{ vars.AWS_REGION }}" \
             -var "domain_name=${{ vars.DOMAIN_NAME }}" \
-            -var "cloudflare_zone=${{ vars.CLOUDFLARE_ZONE }}" \
             -var "build_sha=${{ github.sha }}" \
             -var "alarm_email=${{ vars.ALARM_EMAIL }}" \
-            -var "cloudfront_free_plan_layout=${{ vars.CLOUDFRONT_FREE_PLAN_LAYOUT || 'false' }}"
+            "${opt[@]}"
           tofu show -json tfplan > plan.json
 
+      # A web ACL is a fixed cost unless the distribution is on the CloudFront flat-rate plan; it is planned only
+      # when the deployment sets waf_enabled (docs/cost-register.md), so only then is it allowed.
       - name: Cost guard (no fixed-cost resources)
-        run: node tools/cost-guard/cli.mjs infra/live/plan.json
+        run: |
+          allow=()
+          if [ "$(jq -r '.variables.waf_enabled.value' infra/live/plan.json)" = "true" ]; then allow+=(--allow aws_wafv2_web_acl); fi
+          node tools/cost-guard/cli.mjs infra/live/plan.json "${allow[@]}"
 
       - name: Apply
         working-directory: infra/live
         run: |
           tofu apply -input=false tfplan
           echo "DIST_ID=$(tofu output -raw distribution_id)" >> "$GITHUB_ENV"
+          echo "API_ORIGIN=$(tofu output -raw api_origin_domain)" >> "$GITHUB_ENV"
+          echo "ORIGIN_LOCK=$(tofu output -raw origin_lock)" >> "$GITHUB_ENV"
           tofu output -json response_headers > "$RUNNER_TEMP/response-headers.json"
 
       - name: Invalidate HTML
@@ -125,6 +145,13 @@ jobs:
           # P4: the widget script
           curl -fsS -o /dev/null "$BASE/sdk/v1/annotatie.js"
           curl -fsS -o /dev/null "$BASE/sdk/v1/annotatie-node.mjs"
+          # Origin lock (origin_lock): the raw execute-api endpoint refuses what did not come through CloudFront
+          if [ "$ORIGIN_LOCK" = "true" ]; then
+            for p in /api/health /oauth/jwks /mcp; do
+              code=$(curl -s -o /dev/null -w '%{http_code}' "https://$API_ORIGIN$p")
+              test "$code" = "403" || { echo "origin lock: execute-api $p answered $code, expected 403"; exit 1; }
+            done
+          fi
           # The exact security headers on the portal and the CORS header on the widget script, in either
           # CloudFront layout (CLOUDFRONT_FREE_PLAN_LAYOUT), against the map the distribution was built from
           node scripts/smoke-headers.mjs "$BASE" "$RUNNER_TEMP/response-headers.json"
