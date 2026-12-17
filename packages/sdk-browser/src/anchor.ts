@@ -2,6 +2,8 @@
 // readable label ("button “Export this list”"), and the press point inside the part. Pins re-find their
 // part by selector, then by label, else the report is shown as a report on the whole page.
 import type { Anchor } from "@annotatie/core";
+import { cleanAddress, kindOnly } from "@annotatie/core/page-copy";
+import { type Blanked, blankedValues, isMaskedLive } from "./capture/blanked.js";
 
 /** Parts report mode can choose (the nearest one around the pointer wins). */
 export const SELECTABLE = [
@@ -39,7 +41,16 @@ export function looksGenerated(token: string): boolean {
   );
 }
 
-const isMasked = (el: Element) => !!el.closest("[data-annotatie-mask]");
+const isMasked = isMaskedLive;
+
+/** An element's words without what is inside a masked part, a text area or code. */
+function words(el: Element): string {
+  const left = "[data-annotatie-mask],textarea,script,style,template";
+  if (!el.querySelector(left)) return collapse(el.textContent);
+  const copy = el.cloneNode(true) as Element;
+  copy.querySelectorAll(left).forEach((n) => n.remove());
+  return collapse(copy.textContent);
+}
 
 /** Plain words for what a part is, as RW-1 labels write them. */
 export function roleWord(el: Element): string {
@@ -82,12 +93,12 @@ function labelFor(el: Element): string {
   const id = el.getAttribute("id");
   if (id) {
     const l = doc.querySelector(`label[for=${attrValue(id)}]`);
-    if (l && !isMasked(l)) return collapse(l.textContent);
+    if (l && !isMasked(l)) return words(l);
   }
   const wrap = el.closest("label");
   if (wrap && !isMasked(wrap)) {
     const clone = wrap.cloneNode(true) as Element;
-    clone.querySelectorAll("input,select,textarea").forEach((n) => n.remove());
+    clone.querySelectorAll("input,select,textarea,[data-annotatie-mask]").forEach((n) => n.remove());
     return collapse(clone.textContent);
   }
   return "";
@@ -95,6 +106,8 @@ function labelFor(el: Element): string {
 
 /** The part's name: never a field's value, and nothing from inside a masked element. */
 export function accessibleName(el: Element): string {
+  const field = /^(input|select|textarea)$/.test(el.localName);
+  if (isMasked(el) && !field) return "";
   const aria = el.getAttribute("aria-label");
   if (aria) return collapse(aria);
   const by = el.getAttribute("aria-labelledby");
@@ -103,7 +116,7 @@ export function accessibleName(el: Element): string {
       .split(/\s+/)
       .map((id) => el.ownerDocument.getElementById(id))
       .filter((n): n is HTMLElement => !!n && !isMasked(n))
-      .map((n) => collapse(n.textContent))
+      .map((n) => words(n))
       .join(" ");
     if (t) return t;
   }
@@ -114,9 +127,8 @@ export function accessibleName(el: Element): string {
     if (["button", "submit", "reset"].includes(type)) return collapse(el.getAttribute("value")) || type;
     return labelFor(el) || collapse(el.getAttribute("placeholder")) || collapse(el.getAttribute("title"));
   }
-  if (isMasked(el)) return "";
   if (tag === "svg") return collapse(el.querySelector("title")?.textContent);
-  return collapse(el.textContent) || collapse(el.getAttribute("title"));
+  return words(el) || collapse(el.getAttribute("title"));
 }
 
 const clip = (s: string, n = MAX_NAME) => (s.length > n ? `${s.slice(0, n).trim()} …` : s);
@@ -130,7 +142,7 @@ export function readableLabel(el: Element): string {
   if (row && row !== el) {
     const first = row.querySelector("th,td");
     if (first && first !== el && !first.contains(el) && !isMasked(first)) {
-      const rowName = clip(collapse(first.textContent), 40);
+      const rowName = clip(words(first), 40);
       if (rowName) label += ` in the row “${rowName}”`;
     }
   }
@@ -153,28 +165,29 @@ export function pickPart(target: Element | null): Element | null {
   return tag === "html" || tag === "body" ? null : target;
 }
 
-function stableStep(el: Element): string | null {
+function stableStep(el: Element, blanked?: Blanked, wordless = false): string | null {
+  const holds = (v: string) => !!blanked && blanked.fromLabel(v) !== v;
   const tag = el.tagName.toLowerCase();
   const id = el.getAttribute("id");
-  if (id && !looksGenerated(id)) return `#${cssEscape(id)}`;
+  if (id && !looksGenerated(id) && !holds(id)) return `#${cssEscape(id)}`;
   for (const a of ["data-annotatie-id", "data-testid", "data-test", "data-cy", "data-anchor"]) {
     const v = el.getAttribute(a);
-    if (v) return `${tag}[${a}=${attrValue(v)}]`;
+    if (v && !holds(v)) return `${tag}[${a}=${attrValue(v)}]`;
   }
   const name = el.getAttribute("name");
-  if (name && /^(input|select|textarea|button|form|fieldset)$/.test(tag)) return `${tag}[name=${attrValue(name)}]`;
+  if (name && !holds(name) && /^(input|select|textarea|button|form|fieldset)$/.test(tag)) return `${tag}[name=${attrValue(name)}]`;
   const aria = el.getAttribute("aria-label");
-  if (aria && aria.length <= 80) return `${tag}[aria-label=${attrValue(aria)}]`;
+  if (aria && !wordless && aria.length <= 80 && !holds(aria) && !isMasked(el)) return `${tag}[aria-label=${attrValue(aria)}]`;
   return null;
 }
 
-function plainStep(el: Element): string {
+function plainStep(el: Element, blanked?: Blanked): string {
   const tag = el.tagName.toLowerCase();
   const parent = el.parentElement;
   if (!parent) return tag;
   const same = Array.from(parent.children).filter((c) => c.tagName === el.tagName);
   if (same.length === 1) return tag;
-  const cls = Array.from(el.classList).filter((c) => !looksGenerated(c));
+  const cls = Array.from(el.classList).filter((c) => !looksGenerated(c) && (!blanked || blanked.fromLabel(c) === c));
   for (const c of cls) {
     const sel = `${tag}.${cssEscape(c)}`;
     if (same.filter((s) => s.matches(sel)).length === 1) return sel;
@@ -192,16 +205,17 @@ function count(doc: Document | Element, sel: string): number {
 
 /**
  * A selector chain that matches exactly this element: from the nearest stable ancestor (an id that is
- * not generated, a test id, a field's name, an aria-label), else from `body`.
+ * not generated, a test id, a field's name, an aria-label), else from `body`. Never through a blanked value, and when
+ * `wordless` never through a label.
  */
-export function buildSelector(el: Element): string {
+export function buildSelector(el: Element, blanked?: Blanked, wordless = false): string {
   const doc = el.ownerDocument;
   const tag = el.tagName.toLowerCase();
   if (tag === "html" || tag === "body") return tag;
   const steps: string[] = [];
   let cur: Element | null = el;
   while (cur && cur !== doc.body && cur !== doc.documentElement) {
-    const stable = stableStep(cur);
+    const stable = stableStep(cur, blanked, wordless);
     if (stable) {
       const chain = [stable, ...steps].join(" > ");
       if (count(doc, chain) === 1) return chain;
@@ -210,17 +224,24 @@ export function buildSelector(el: Element): string {
       const siblings = parent ? Array.from(parent.children).filter((c) => c.matches(stable)) : [cur];
       steps.unshift(siblings.length > 1 ? `${stable}:nth-of-type(${Array.from(parent!.children).filter((c) => c.tagName === cur!.tagName).indexOf(cur) + 1})` : stable);
     } else {
-      steps.unshift(plainStep(cur));
+      steps.unshift(plainStep(cur, blanked));
     }
     cur = cur.parentElement;
   }
   return ["body", ...steps].join(" > ");
 }
 
-export function buildAnchor(el: Element, point?: { clientX: number; clientY: number }): Anchor {
+/** The page's address or title as a report may carry it. */
+export function pageWords(doc: Document, privacy: boolean): { url: string; title: string; clean(text: string): string } {
+  const blanked = blankedValues(doc, privacy);
+  return { url: blanked.fromLabel(cleanAddress(doc.defaultView!.location.href, privacy)), title: blanked.fromLabel(doc.title), clean: (t) => blanked.fromLabel(t) };
+}
+
+export function buildAnchor(el: Element, point?: { clientX: number; clientY: number }, privacy = false): Anchor {
+  const blanked = blankedValues(el.ownerDocument, privacy);
   const r = el.getBoundingClientRect();
   const win = el.ownerDocument.defaultView;
-  const anchor: Anchor = { selector: buildSelector(el), label: readableLabel(el) };
+  const anchor: Anchor = { selector: buildSelector(el, blanked, privacy), label: privacy ? kindOnly(readableLabel(el)) : blanked.fromLabel(readableLabel(el)) };
   if (point && r.width > 0 && r.height > 0) {
     const fx = (point.clientX - r.left) / r.width;
     const fy = (point.clientY - r.top) / r.height;
@@ -257,7 +278,8 @@ export function findAnchor(anchor: Anchor | undefined, doc: Document = document)
       // A selector the browser cannot parse: fall through to the label.
     }
   }
-  if (anchor.label) {
+  // By its words only: "button" alone (a site in privacy mode) could be any button.
+  if (anchor.label?.includes("“")) {
     const all = Array.from(doc.querySelectorAll(SELECTABLE)).slice(0, 8000);
     const same = all.filter((e) => !isWidgetNode(e) && readableLabel(e) === anchor.label);
     if (same.length === 1) return same[0]!;

@@ -15,7 +15,7 @@ import {
 } from "@aws-sdk/client-s3";
 import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import { type Capture, type CaptureFile, HttpError, LIMITS } from "@annotatie/core";
+import { type Capture, type CaptureFile, cleanAddress, HttpError, keptValue, kindOnly, LIMITS, wordlessSelector } from "@annotatie/core";
 import { parseHTML } from "linkedom";
 
 export const FILES: Record<CaptureFile, { name: string; type: string; max: number; encoding?: string }> = {
@@ -131,16 +131,88 @@ function isWebp(b: Buffer): boolean {
   return b.length > 12 && b.toString("ascii", 0, 4) === "RIFF" && b.toString("ascii", 8, 12) === "WEBP";
 }
 
-const DROP = "script, iframe, frame, frameset, object, embed, base, link, meta[http-equiv], applet, portal, noscript, template[shadowrootmode]";
+const DROP = "script, iframe, frame, frameset, object, embed, base, link, meta[http-equiv], applet, portal, noscript, template";
 const URL_ATTRS = ["href", "src", "action", "formaction", "xlink:href", "poster", "background", "srcset", "data", "ping", "cite"];
 
-/** Server-side re-sanitising of a page copy (capture-design.md §7). Scripts and handlers never survive. */
-export function sanitisePageCopy(html: string): string {
+/** Server-side re-sanitising of a page copy (capture-design.md §7). Scripts, handlers and framework state never survive. */
+export function sanitisePageCopy(html: string, privacy = false): string {
   const { document } = parseHTML(html.startsWith("<!") || /<html[\s>]/i.test(html) ? html : `<!doctype html><html><head></head><body>${html}</body></html>`);
+  clean(document, privacy);
+  const root = document.documentElement;
+  return `<!doctype html>\n${root ? root.outerHTML : document.toString()}`;
+}
+
+/** The record that comes with a report: its part's HTML and its addresses, held to the page copy's rules. */
+export function sanitiseReport(body: Record<string, any>, privacy = false): Record<string, any> {
+  const out = { ...body };
+  const address = <T extends { url?: unknown }>(o: T): T => (o && typeof o.url === "string" ? { ...o, url: cleanAddress(o.url, privacy) } : o);
+  if (body.page) out.page = address(body.page);
+  if (body.capture && typeof body.capture === "object") {
+    const { context, part } = body.capture;
+    out.capture = { ...body.capture };
+    if (context && typeof context === "object") {
+      out.capture.context = address(context);
+      delete out.capture.context.privacyMode; // the site's setting decides, not the sender
+    }
+    if (part && typeof part.outerHTML === "string") out.capture.part = { ...part, outerHTML: sanitisePart(part.outerHTML, privacy) };
+  }
+  return out;
+}
+
+/**
+ * A report for a site in privacy mode, whatever the widget sent: no files, and of the part only what finds it
+ * again (its selector, its kind in a word, its place and size).
+ */
+// The body is whatever arrived; the service validates it afterwards.
+export function privateReport(body: Record<string, any>): Record<string, any> {
+  const out = sanitiseReport(body, true);
+  const words = (o: any) => ({
+    ...(typeof o.selector === "string" ? { selector: wordlessSelector(o.selector) } : {}),
+    ...(typeof o.label === "string" ? { label: kindOnly(o.label) } : {}),
+  });
+  if (body.anchor && typeof body.anchor === "object") out.anchor = { ...body.anchor, ...words(body.anchor) };
+  if (body.capture && typeof body.capture === "object") {
+    const { context, part } = out.capture;
+    out.capture = {
+      ...(context && typeof context === "object" ? { context: { ...context, method: "none", privacyMode: true } } : { context }),
+      ...(part && typeof part === "object" ? { part: { ...words(part), ...(part.role ? { role: part.role } : {}), box: part.box } } : {}),
+      files: {},
+    };
+  }
+  return out;
+}
+
+function sanitisePart(html: string, privacy: boolean): string {
+  // The widget cuts it at a length: a tag left open at the end goes, with what was in it.
+  const { document } = parseHTML(`<!doctype html><html><head></head><body></body></html>`);
+  document.body.innerHTML = html;
+  clean(document, privacy);
+  return document.body.innerHTML;
+}
+
+const FIELDS = "input, textarea, select";
+
+function clean(document: Document, privacy: boolean): void {
   for (const el of [...document.querySelectorAll(DROP)]) el.remove();
+  const walk = document.createTreeWalker(document, 128 /* SHOW_COMMENT */);
+  const comments: Node[] = [];
+  while (walk.nextNode()) comments.push(walk.currentNode);
+  for (const c of comments) c.parentNode?.removeChild(c);
+  for (const el of [...document.querySelectorAll("[data-annotatie-mask]")]) {
+    if (!el.matches(FIELDS)) el.textContent = "";
+    else if (el.matches("input")) {
+      el.removeAttribute("checked");
+      if (el.hasAttribute("value")) el.setAttribute("value", "");
+    } else el.textContent = "";
+  }
+  if (privacy) for (const el of [...document.querySelectorAll("textarea, select, datalist, [contenteditable]")]) if (el.getAttribute("contenteditable") !== "false") el.textContent = "";
   for (const el of [...document.querySelectorAll("*")]) {
+    const owner = { tag: el.localName.toLowerCase(), get: (name: string) => el.getAttribute(name) };
+    const strict = privacy || !!el.closest("[data-annotatie-mask]");
     for (const attr of [...el.attributes]) {
       const n = attr.name.toLowerCase();
+      const kept = keptValue(owner, n, attr.value, strict);
+      if (kept !== attr.value) attr.value = kept;
       const v = attr.value.trim().toLowerCase().replace(/[\s\u0000-\u001f]+/g, "");
       if (n.startsWith("on") || n === "srcdoc" || n === "formaction") {
         el.removeAttribute(attr.name);
@@ -157,6 +229,4 @@ export function sanitisePageCopy(html: string): string {
   for (const st of [...document.querySelectorAll("style")]) {
     st.textContent = (st.textContent ?? "").replace(/@import[^;]+;?/gi, "").replace(/url\s*\(\s*['"]?\s*(?:https?:|\/\/|javascript:)[^)]*\)/gi, "none");
   }
-  const root = document.documentElement;
-  return `<!doctype html>\n${root ? root.outerHTML : document.toString()}`;
 }

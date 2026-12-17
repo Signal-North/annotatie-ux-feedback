@@ -303,7 +303,7 @@ the platform supports the agents' own rule (as `ro-snapshot-comments` already do
 | One site's users reading another site | Every key and query is scoped by site id taken from the verified token, never from the request body |
 | A stolen agent token | Access tokens live 15 minutes; refresh tokens rotate and are revoked as a family on reuse; personal access tokens are hashed at rest; all are scoped to sites and actions, revocable on the board, and every use is in the audit log |
 | Abuse or floods | API Gateway throttling per route; per-site and per-user limits in the API; snapshot size cap 2 MB; message size cap (5,000 characters, RW-1) |
-| Passwords and secrets in snapshots | Password inputs and fields marked `data-annotatie-mask` are blanked at capture; a site can turn on **privacy mode**, masking all text in form fields |
+| Passwords and secrets in snapshots | Password inputs and fields marked `data-annotatie-mask` are blanked at capture; a site can turn on **privacy mode**, which sends no snapshot at all (changed 16 Dec 2026; before, it masked all text in form fields) |
 
 ### 9.2 Snapshots
 

@@ -152,6 +152,8 @@ export interface CaptureContext {
   /** "dom" (method A, drawn from the DOM) or "screen" (method B, getDisplayMedia). */
   method: "dom" | "screen" | "none";
   masked?: { fields: number; elements: number };
+  /** The site was in privacy mode: no picture and no page copy were taken. */
+  privacyMode?: true;
   notes?: string[];
 }
 

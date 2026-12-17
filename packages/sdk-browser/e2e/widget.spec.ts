@@ -198,6 +198,36 @@ test("the Reports panel, a whole-page report, failures kept, and pins across sin
   await expect(report).toHaveAttribute("aria-label", "Report, 2 reports on this page not yet resolved");
 });
 
+test("a site in privacy mode: the form says no picture goes, and none does", async ({ page, request }) => {
+  await page.route("**/api/w/me", async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    const res = await route.fetch();
+    const me = await res.json();
+    await route.fulfill({ response: res, json: { ...me, site: { ...me.site, privacyMode: true } } });
+  });
+  const report = await openWidget(page);
+  await report.click();
+  await page.locator("#export").click();
+  const panel = page.getByRole("dialog", { name: "New report" });
+  await expect(panel.getByText("This site sends no pictures or page copies. The words in the part you chose are not sent either.")).toBeVisible();
+  await expect(panel.getByText("Your comment, the page’s address and title, the screen size and which part you chose")).toBeVisible();
+  await expect(panel.getByRole("button", { name: /See what will be sent|screenshot|real screen capture/ })).toHaveCount(0);
+  await expect(panel.locator(".thumb")).toHaveCount(0);
+  const block = (await panel.locator(".cap").boundingBox())!;
+  expect((await panel.locator(".cap .cap-t").boundingBox())!.width).toBeGreaterThan(block.width * 0.8);
+
+  await panel.getByLabel("Comment").fill("Nothing happens when I press it.");
+  await panel.getByRole("button", { name: "Send report" }).click();
+  await expect(panel.getByText(/^Report \d+ sent$/)).toBeVisible();
+  const [item] = (await state(request)).items;
+  expect(item!.capture.files).toEqual({});
+  expect(item!.capture.context.method).toBe("none");
+  expect(JSON.stringify(item)).not.toContain("Export this list");
+  // Its pin is on the part all the same.
+  await panel.getByRole("button", { name: "Close" }).last().click();
+  await expect(page.getByRole("button", { name: /about button$/ })).toBeVisible();
+});
+
 test("without a token from the host, nothing is drawn", async ({ page, context }) => {
   await context.route("**/annotatie/token", (route) => route.fulfill({ status: 403, body: '{"error":"forbidden"}' }));
   await page.goto("/");

@@ -168,9 +168,10 @@ describe("the picture's XML: what HTML allows and XML refuses", () => {
     return { clone, before, after: serializeCopy(clone), svg };
   }
 
-  it.each(NAMES)("leaves %s out of the picture and keeps it in the page copy", async (name) => {
+  it.each(NAMES)("leaves %s out of the picture and keeps its name in the page copy", async (name) => {
     const { before, after, svg } = await picture(`<button ${name}="open = true" class="b" data-x.y="1">Account</button>`);
-    expect(before).toContain(`${name}="open = true"`);
+    expect(before).toContain(`${name}=""`);
+    expect(before).not.toContain("open = true");
     expect(svg).not.toContain("open = true");
     expect(svg).toContain('class="b"');
     expect(svg).toContain('data-x.y="1"');

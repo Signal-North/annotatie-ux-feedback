@@ -4,5 +4,5 @@
   "license": "MIT",
   "type": "module",
   "main": "src/index.ts",
-  "exports": { ".": "./src/index.ts" }
+  "exports": { ".": "./src/index.ts", "./page-copy": "./src/page-copy.ts" }
 }
