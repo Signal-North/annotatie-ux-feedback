@@ -16,6 +16,8 @@ module "edge" {
   rate_limit_per_5min     = var.waf_rate_limit_per_5min
   common_rules_count_only = var.waf_common_rules_count_only
   oauth_loopback_rules    = var.waf_oauth_loopback_rules
+  # The Free plan refuses the path-scoped (label-match) rule: on it the loopback rules only count.
+  oauth_loopback_path_scoped = !(var.cloudfront_free_plan || var.cloudfront_free_plan_layout)
   providers = {
     aws = aws.us_east_1
   }
