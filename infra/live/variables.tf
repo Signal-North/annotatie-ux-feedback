@@ -47,6 +47,12 @@ variable "waf_oauth_loopback_rules" {
   }
 }
 
+variable "cloudfront_ipv6" {
+  description = "Serve the site over IPv6 too (distribution IPv6 on + AAAA record). Off: on 17 Dec 2026 a client network's IPv6 route to CloudFront reset most TLS handshakes (every CloudFront host, IPv4 clean), so Claude Code's connector sign-in, which needs several connections in a row, failed. IPv4 only means no client is sent down such a route."
+  type        = bool
+  default     = false
+}
+
 variable "build_sha" {
   description = "The commit being deployed; shown by /api/health."
   type        = string

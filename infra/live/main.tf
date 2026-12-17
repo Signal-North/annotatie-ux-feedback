@@ -246,6 +246,7 @@ module "cdn" {
   api_origin_domain          = module.api.origin_domain
   captures_origin            = "https://${module.data.captures_regional_domain}"
   web_acl_arn                = module.edge.web_acl_arn
+  ipv6_enabled               = var.cloudfront_ipv6
   origin_lock                = true
   origin_secret              = random_password.origin.result
 
@@ -309,9 +310,9 @@ resource "aws_s3_bucket_policy" "static" {
   policy = data.aws_iam_policy_document.static_read.json
 }
 
-# The hostname -> CloudFront: A and AAAA aliases (the distribution has IPv6 on) in the existing zone.
+# The hostname -> CloudFront: an A alias, and an AAAA alias only when the distribution serves IPv6.
 resource "aws_route53_record" "site" {
-  for_each = toset(["A", "AAAA"])
+  for_each = toset(var.cloudfront_ipv6 ? ["A", "AAAA"] : ["A"])
   zone_id  = module.edge.route53_zone_id
   name     = var.domain_name
   type     = each.key
