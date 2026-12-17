@@ -43,6 +43,11 @@ run "switch_off_keeps_todays_layout" {
   }
 
   assert {
+    condition     = aws_cloudfront_distribution.this.web_acl_id == null && length(one([for o in aws_cloudfront_distribution.this.origin : o if o.origin_id == "api"]).custom_header) == 0
+    error_message = "defaults: no web ACL and no origin-lock header"
+  }
+
+  assert {
     condition     = [for b in aws_cloudfront_distribution.this.ordered_cache_behavior : b.path_pattern] == ["/api/*", "/oauth/*", "/.well-known/*", "/mcp", "/mcp/*", "/sdk/*"]
     error_message = "switch off: the six ordered behaviours (seven with the default) must be today's, in today's order"
   }
@@ -102,8 +107,8 @@ run "switch_on_fits_the_free_plan" {
   }
 
   assert {
-    condition     = aws_cloudfront_distribution.this.price_class == "PriceClass_All"
-    error_message = "switch on: the Free plan refuses a distribution with a limited price class"
+    condition     = aws_cloudfront_distribution.this.price_class == "PriceClass_100"
+    error_message = "switch on: the layout alone keeps the price class (the root sets PriceClass_All only when it subscribes)"
   }
 
   assert {
@@ -136,7 +141,7 @@ run "switch_on_fits_the_free_plan" {
   }
 }
 
-# Fork additions (web ACL, origin lock) ride along with the Free-plan layout.
+# The web ACL and origin lock (both off by default) ride along with the Free-plan layout, as when subscribed.
 run "switch_on_keeps_web_acl_and_origin_lock" {
   command = apply
 
@@ -145,6 +150,17 @@ run "switch_on_keeps_web_acl_and_origin_lock" {
     web_acl_arn                 = "arn:aws:wafv2:us-east-1:111111111111:global/webacl/test/00000000-0000-0000-0000-000000000000"
     origin_lock                 = true
     origin_secret               = "test-secret"
+    price_class                 = "PriceClass_All"
+  }
+
+  assert {
+    condition     = aws_cloudfront_distribution.this.price_class == "PriceClass_All"
+    error_message = "subscribed: the Free plan refuses a distribution with a limited price class"
+  }
+
+  assert {
+    condition     = one([for o in aws_cloudfront_distribution.this.origin : o if o.origin_id == "api"]).custom_header == toset([{ name = "x-origin-verify", value = "test-secret" }])
+    error_message = "origin lock: the API origin carries x-origin-verify"
   }
 
   assert {

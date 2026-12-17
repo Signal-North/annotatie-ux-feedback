@@ -7,6 +7,12 @@ locals {
   name         = "annotatie"
   state_bucket = "${local.name}-tfstate-${local.account_id}"
   repo_full    = "${var.github_owner}/${var.github_repo}"
+
+  # The edge's permissions and workflow variables (variables.tf: edge_provider, edge_waf_permissions).
+  edge_provider   = coalesce(var.edge_provider, var.route53_zone != null ? "aws" : "cloudflare")
+  edge_cloudflare = local.edge_provider == "cloudflare"
+  edge_aws        = local.edge_provider == "aws"
+  edge_waf        = coalesce(var.edge_waf_permissions, local.edge_aws)
 }
 
 # Refuse to bootstrap the wrong account (your default profile may point elsewhere).

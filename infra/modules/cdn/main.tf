@@ -49,6 +49,12 @@ variable "origin_secret" {
   sensitive = true
 }
 
+variable "price_class" {
+  description = "CloudFront price class. The flat-rate Free plan refuses any but PriceClass_All (\"not eligible for this subscription tier\"), so the root passes PriceClass_All when it subscribes."
+  type        = string
+  default     = "PriceClass_100"
+}
+
 variable "cloudfront_free_plan_layout" {
   description = "Shape the distribution to fit CloudFront's flat-rate Free plan: five behaviours (/mcp and /mcp/* become /mcp*, /sdk/* is served by the default) and no custom response-headers policies (a viewer-response CloudFront Function sets the same headers). false = the seven-behaviour layout with two response-headers policies. Subscribing to the plan is not part of this module."
   type        = bool
@@ -230,9 +236,8 @@ resource "aws_cloudfront_distribution" "this" {
   default_root_object = "index.html"
   http_version        = "http2and3"
   is_ipv6_enabled     = true
-  # The Free plan refuses any price class but the default ("not eligible for this subscription tier").
-  price_class = var.cloudfront_free_plan_layout ? "PriceClass_All" : "PriceClass_100"
-  web_acl_id  = var.web_acl_arn
+  price_class         = var.price_class
+  web_acl_id          = var.web_acl_arn
 
   origin {
     origin_id                = local.static_origin_id
