@@ -1,7 +1,8 @@
 # The edge entirely in AWS (fork: no Cloudflare). The hostname's public Route 53 zone already exists in
 # the account and is looked up, never created. The CloudFront certificate (free, ACM, us-east-1: pass the
 # us-east-1 provider as "aws") is validated by DNS records in that zone. The web ACL every public
-# distribution carries is here too: AWS managed common rule set plus a per-IP rate limit, logging off.
+# distribution carries is here too: AWS managed common rule set plus a per-IP rate limit, logging off; the
+# common set's loopback-URL rules are lifted under /oauth/ only, so native clients can sign in.
 
 terraform {
   required_providers {
@@ -32,6 +33,16 @@ variable "rate_limit_per_5min" {
 variable "common_rules_count_only" {
   description = "Rules of AWSManagedRulesCommonRuleSet that only count (log a metric) instead of blocking."
   type        = list(string)
+}
+
+variable "oauth_loopback_rules" {
+  description = "Rules of AWSManagedRulesCommonRuleSet (rule name => the label it adds) that count inside the group and are re-applied by the oauth-loopback rule everywhere except under /oauth/, where a native client's loopback redirect URI (RFC 8252) is legitimate."
+  type        = map(string)
+  default     = {}
+  validation {
+    condition     = length(var.oauth_loopback_rules) != 1
+    error_message = "Give none or at least two rules (the label check is an OR of two or more statements)."
+  }
 }
 
 # ---------------------------------------------------------------- DNS zone and certificate
@@ -97,7 +108,7 @@ resource "aws_wafv2_web_acl" "this" {
         name        = "AWSManagedRulesCommonRuleSet"
 
         dynamic "rule_action_override" {
-          for_each = toset(var.common_rules_count_only)
+          for_each = setunion(toset(var.common_rules_count_only), toset(keys(var.oauth_loopback_rules)))
           content {
             name = rule_action_override.value
             action_to_use {
@@ -112,6 +123,62 @@ resource "aws_wafv2_web_acl" "this" {
       cloudwatch_metrics_enabled = true
       metric_name                = "${local.waf_metric}_common"
       sampled_requests_enabled   = true
+    }
+  }
+
+  # The oauth_loopback_rules count inside the group above; this re-blocks what they match on every path but
+  # /oauth/ (register, authorize, token), where Claude Code and other native clients send http://localhost
+  # redirect URIs. Priority 15: after the group has labelled the request, before the rate limit.
+  dynamic "rule" {
+    for_each = length(var.oauth_loopback_rules) > 0 ? [1] : []
+    content {
+      name     = "oauth-loopback"
+      priority = 15
+
+      action {
+        block {}
+      }
+
+      statement {
+        and_statement {
+          statement {
+            or_statement {
+              dynamic "statement" {
+                for_each = var.oauth_loopback_rules
+                content {
+                  label_match_statement {
+                    scope = "LABEL"
+                    key   = statement.value
+                  }
+                }
+              }
+            }
+          }
+          statement {
+            not_statement {
+              statement {
+                byte_match_statement {
+                  search_string         = "/oauth/"
+                  positional_constraint = "STARTS_WITH"
+                  field_to_match {
+                    uri_path {}
+                  }
+                  text_transformation {
+                    priority = 0
+                    type     = "NONE"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      visibility_config {
+        cloudwatch_metrics_enabled = true
+        metric_name                = "${local.waf_metric}_oauth_loopback"
+        sampled_requests_enabled   = true
+      }
     }
   }
 

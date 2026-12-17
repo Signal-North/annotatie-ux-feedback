@@ -36,6 +36,17 @@ variable "waf_common_rules_count_only" {
   default     = ["SizeRestrictions_BODY", "CrossSiteScripting_BODY"]
 }
 
+variable "waf_oauth_loopback_rules" {
+  description = "Rules of AWSManagedRulesCommonRuleSet (rule name => the label it adds) that still block everywhere except under /oauth/. Native clients such as Claude Code sign in with a loopback redirect URI (http://localhost:<port>/callback, RFC 8252) in the registration body, the authorize query and the token body; these rules read \"://localhost\" and \"://127.0.0.1\" as remote file inclusion or SSRF and blocked every step with a 403. The app's provider validates redirect URIs itself."
+  type        = map(string)
+  default = {
+    GenericRFI_BODY                = "awswaf:managed:aws:core-rule-set:GenericRFI_Body"
+    GenericRFI_QUERYARGUMENTS      = "awswaf:managed:aws:core-rule-set:GenericRFI_QueryArguments"
+    EC2MetaDataSSRF_BODY           = "awswaf:managed:aws:core-rule-set:EC2MetaDataSSRF_Body"
+    EC2MetaDataSSRF_QUERYARGUMENTS = "awswaf:managed:aws:core-rule-set:EC2MetaDataSSRF_QueryArguments"
+  }
+}
+
 variable "build_sha" {
   description = "The commit being deployed; shown by /api/health."
   type        = string
