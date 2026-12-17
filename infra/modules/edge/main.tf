@@ -85,6 +85,12 @@ variable "oauth_loopback_rules" {
   }
 }
 
+variable "oauth_loopback_path_scoped" {
+  description = "true: the oauth_loopback_rules still block on every path but /oauth/ (a label-match rule). false: they only count, on every path. The CloudFront flat-rate Free plan refuses the label-match rule (WAFFeatureNotIncludedInPricingPlanException), so a Free-plan web ACL must use false."
+  type        = bool
+  default     = true
+}
+
 locals {
   cloudflare = var.edge_provider == "cloudflare"
   aws        = var.edge_provider == "aws"
@@ -206,7 +212,7 @@ resource "aws_wafv2_web_acl" "this" {
   # /oauth/ (register, authorize, token), where Claude Code and other native clients send http://localhost
   # redirect URIs. Priority 15: after the group has labelled the request, before the rate limit.
   dynamic "rule" {
-    for_each = length(var.oauth_loopback_rules) > 0 ? [1] : []
+    for_each = var.oauth_loopback_path_scoped && length(var.oauth_loopback_rules) > 0 ? [1] : []
     content {
       name     = "oauth-loopback"
       priority = 15
@@ -314,4 +320,9 @@ output "route53_zone_id" {
 output "web_acl_arn" {
   description = "null unless waf_enabled."
   value       = var.waf_enabled ? aws_wafv2_web_acl.this[0].arn : null
+}
+
+output "web_acl_rule_names" {
+  description = "The web ACL's rule names; empty unless waf_enabled."
+  value       = var.waf_enabled ? sort([for r in aws_wafv2_web_acl.this[0].rule : r.name]) : []
 }
