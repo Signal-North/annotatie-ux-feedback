@@ -3,7 +3,7 @@
 // no scripts, no same-origin, nothing loaded from the network.
 
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { Item } from "@annotatie/core";
+import { type Item, NO_CAPTURE_WORDS } from "@annotatie/core";
 import { bytes, dateTime } from "../format";
 import { useStore } from "../store";
 import { copyText, useCaptureUrl } from "./bits";
@@ -15,6 +15,11 @@ const TABS: Array<[CapTab, string]> = [
   ["part", "Part"],
   ["det", "Details"],
 ];
+
+/** The tabs a report has something for: a site in privacy mode sends neither picture nor page copy. */
+export function tabsFor(item: Pick<Item, "capture">): Array<[CapTab, string]> {
+  return item.capture?.context.privacyMode ? TABS.filter(([k]) => k === "part" || k === "det") : TABS;
+}
 
 export const COPY_CSP = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">`;
 
@@ -39,15 +44,18 @@ export function captureSummary(item: Item): string {
 }
 
 export function CaptureTabs(props: { item: Item; tab: CapTab; onTab: (t: CapTab) => void; uid: string }) {
-  const { item, tab, uid } = props;
+  const { item, uid } = props;
   const listRef = useRef<HTMLDivElement>(null);
-  const keys = TABS.map((t) => t[0]);
+  const tabs = tabsFor(item);
+  const keys = tabs.map((t) => t[0]);
+  const tab = keys.includes(props.tab) ? props.tab : keys[0]!;
   const pick = (t: CapTab) => {
     props.onTab(t);
     setTimeout(() => listRef.current?.querySelector<HTMLElement>(`[data-k="${t}"]`)?.focus(), 0);
   };
   return (
     <div>
+      {item.capture?.context.privacyMode && <p class="meta">{NO_CAPTURE_WORDS}</p>}
       <div
         class="tabs"
         role="tablist"
@@ -61,7 +69,7 @@ export function CaptureTabs(props: { item: Item; tab: CapTab; onTab: (t: CapTab)
           pick(keys[i]!);
         }}
       >
-        {TABS.map(([k, l]) => (
+        {tabs.map(([k, l]) => (
           <button
             key={k}
             type="button"
@@ -213,7 +221,7 @@ function PartTab({ item }: { item: Item }) {
         )}
         <dt>Box</dt>
         <dd>
-          x {Math.round(b.x)}, y {Math.round(b.y)}, {Math.round(b.width)} × {Math.round(b.height)} on the screenshot
+          x {Math.round(b.x)}, y {Math.round(b.y)}, {Math.round(b.width)} × {Math.round(b.height)} on the {item.capture?.context.privacyMode ? "screen" : "screenshot"}
         </dd>
         {p.text && (
           <>

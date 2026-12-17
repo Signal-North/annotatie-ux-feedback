@@ -2,8 +2,9 @@
 // host-page overlay inside a closed shadow root. Copy is the prototypes' own; every string that came
 // from the page or the API is escaped before it is drawn.
 import type { Anchor, CaptureFile, Item, Message, PageRef } from "@annotatie/core";
-import { buildAnchor, findAnchor, isWidgetNode, pickPart, readableLabel, SELECTABLE } from "../anchor.js";
+import { buildAnchor, findAnchor, isWidgetNode, pageWords, pickPart, readableLabel, SELECTABLE } from "../anchor.js";
 import { ApiError, type Api, type Me } from "../api.js";
+import { NO_CAPTURE_WORDS } from "@annotatie/core/page-copy";
 import { CaptureJob } from "../capture/index.js";
 import { screenCaptureOffered } from "../capture/screen.js";
 import { asAt, dateOnly, dateTime, esc, initials, plural, size, thousands } from "../format.js";
@@ -40,7 +41,7 @@ interface ComposeState {
   length?: number;
   job: CaptureJob;
   sent?: Item;
-  sentVariant?: "ok" | "noshot" | "nohtml";
+  sentVariant?: "ok" | "noshot" | "nohtml" | "nocapture";
   realAsked: boolean;
   thumbUrl?: string;
   page: PageRef;
@@ -505,7 +506,9 @@ export class Widget {
     if (c.status === "sent" && c.sent) {
       const no = c.sent.number;
       const body =
-        c.sentVariant === "noshot"
+        c.sentVariant === "nocapture"
+          ? this.callout("warning", `Report ${no} sent, without a screenshot or a copy of this page`, `${NO_CAPTURE_WORDS} Your comment, the address, the screen size and which part you chose were sent.`, "status")
+          : c.sentVariant === "noshot"
           ? this.callout("warning", `Report ${no} sent, without a screenshot`, "The screenshot was not ready in time, so it was left out. The page copy, your comment, the address, the screen size and the part you chose were sent.", "status")
           : c.sentVariant === "nohtml"
             ? this.callout("warning", `Report ${no} sent, without a copy of the page’s HTML`, "The page was larger than 2 MB, so its HTML was left out. The screenshot, your comment, the address, the screen size and the part you chose were sent.", "status")
@@ -545,13 +548,16 @@ export class Widget {
   }
 
   private maskNote(): string {
-    if (this.privacy) return "Password fields and every other form field are left blank.";
     return this.doc.querySelector("[data-annotatie-mask]") ? "Password fields and the fields this site marks as private are left blank." : "Password fields are left blank.";
   }
 
   /** RW-1a A1-1, A1-2, A1-3, A1-7. */
   private captureHtml(c: ComposeState): string {
     const job = c.job;
+    if (!job.sendsCapture) {
+      const why = this.me ? NO_CAPTURE_WORDS : "This site’s settings could not be read, so no picture or page copy is sent.";
+      return `<div class="cap nopic"><h3>Sent with your report</h3><p class="cap-t">Your comment, the page’s address and title, the screen size${c.target ? " and which part you chose" : ""}</p><p class="cap-m">${why}${c.target ? " The words in the part you chose are not sent either." : ""}</p></div>`;
+    }
     if (job.shotStage === "working" || (job.copyStage === "working" && job.shotStage !== "ready")) {
       return `<div class="cap" aria-busy="true"><h3>Sent with your report</h3><span class="thumb skel-t" aria-hidden="true"></span><p class="cap-t">Taking a screenshot…</p><p class="cap-m">You can write your comment meanwhile.</p></div>`;
     }
@@ -628,10 +634,12 @@ export class Widget {
   }
 
   private pageRef(): PageRef {
-    const ref: PageRef = { url: this.win.location.href, path: this.win.location.pathname };
-    if (this.titleBefore ?? this.doc.title) ref.title = this.titleBefore ?? this.doc.title;
+    const words = pageWords(this.doc, this.privacy);
+    const ref: PageRef = { url: words.url, path: this.win.location.pathname };
+    const title = words.clean(this.titleBefore ?? this.doc.title);
+    if (title) ref.title = title;
     const route = this.cfg.route?.();
-    if (route) ref.route = route;
+    if (route) ref.route = words.clean(route);
     return ref;
   }
 
@@ -648,7 +656,7 @@ export class Widget {
       ...(route ? { route } : {}),
     });
     this.compose = { target: el, label, type: "Bug", draft: "", status: "", failures: 0, job, realAsked: false, page };
-    if (el) this.compose.anchor = buildAnchor(el, point);
+    if (el) this.compose.anchor = buildAnchor(el, point, this.privacy);
     this.hover = null;
     job.onChange(() => {
       if (this.compose?.job === job && this.compose.status !== "sent") this.updateCaptureBlock();
@@ -750,7 +758,9 @@ export class Widget {
       if (this.compose !== c) return;
       c.status = "sent";
       c.sent = item;
-      c.sentVariant = lateShot ? "noshot" : job.htmlTooLarge ? "nohtml" : "ok";
+      // Privacy mode was turned on after this page loaded: the server took nothing of the page.
+      const refused = Object.keys(files).length > 0 && !Object.keys(uploads ?? {}).length;
+      c.sentVariant = refused ? "nocapture" : lateShot ? "noshot" : job.htmlTooLarge ? "nohtml" : "ok";
       if (samePath(item, this.path) || !item.page) {
         this.items = [...this.items.filter((i) => i.id !== item.id), item];
         this.renderPins();
@@ -1261,6 +1271,8 @@ export class Widget {
   // ---------------------------------------------------------------- modes
 
   private enterMode(): void {
+    // The site's settings did not load with the page: one more try before a report needs them.
+    if (!this.me) void this.api.me().then((me) => (this.me = me), () => undefined);
     this.mode = true;
     this.show = null;
     this.hover = this.hl = null;

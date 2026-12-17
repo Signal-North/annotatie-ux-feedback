@@ -3,13 +3,13 @@
 // then a sticky action bar while a draft is pending.
 
 import { useEffect, useState } from "preact/hooks";
-import { ITEM_STATUSES, type Item, type ItemStatus, type Message } from "@annotatie/core";
+import { ITEM_STATUSES, NO_CAPTURE_WORDS, type Item, type ItemStatus, type Message } from "@annotatie/core";
 import { ApiError } from "../api";
 import { ago, clock, dateTime, initials, itemRef, itemType, STATUS_CLASS, STATUS_LABEL } from "../format";
 import { go, href } from "../router";
 import { useLoad, useStore, type Pending } from "../store";
 import { ErrorCard, Icon, Markdown, Thumb, UndoBar, useCaptureUrl } from "../components/bits";
-import { CaptureTabs, captureSummary, type CapTab } from "../components/Capture";
+import { CaptureTabs, captureSummary, type CapTab, tabsFor } from "../components/Capture";
 import { CaptureViewer } from "../components/CaptureViewer";
 import { useDraftSheets, type DraftTarget } from "../components/DraftSheets";
 import { Sheet } from "../components/Sheet";
@@ -110,7 +110,7 @@ function Thread(props: { item: Item; messages: Message[]; siteName: string; relo
     }
   };
 
-  const hasCapture = !!item.capture && Object.keys(item.capture.files ?? {}).length > 0;
+  const hasCapture = !!item.capture && (Object.keys(item.capture.files ?? {}).length > 0 || !!item.capture.context.privacyMode);
   const metaBits = [itemType(item), item.anchor?.label, to, ago(item.createdAt)].filter(Boolean);
 
   return (
@@ -290,20 +290,14 @@ function CaptureCard({ item, onOpen }: { item: Item; onOpen: (t: CapTab) => void
       )}
       <div class="in">
         <h2>Page when reported</h2>
+        {item.capture?.context.privacyMode && <p class="meta">{NO_CAPTURE_WORDS}</p>}
         <p class="meta">{captureSummary(item)}</p>
         <div class="capbtns">
-          <button class="btn" type="button" onClick={() => onOpen("shot")}>
-            Screenshot
-          </button>
-          <button class="btn" type="button" onClick={() => onOpen("copy")}>
-            Page copy
-          </button>
-          <button class="btn" type="button" onClick={() => onOpen("part")}>
-            Part
-          </button>
-          <button class="btn" type="button" onClick={() => onOpen("det")}>
-            Details
-          </button>
+          {tabsFor(item).map(([k, l]) => (
+            <button class="btn" type="button" key={k} onClick={() => onOpen(k)}>
+              {l}
+            </button>
+          ))}
         </div>
       </div>
     </div>

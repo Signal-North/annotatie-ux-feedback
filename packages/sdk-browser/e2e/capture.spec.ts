@@ -67,15 +67,27 @@ async function differing(page: Page, png: string): Promise<number> {
 const NAMES = ["x-on:click", "wire:poll.15s", "@click", ":class", "v-on:click", "(click)", "[value]", "#ref", "*ngif", "{name}", "1st", "a:b:c", "&amp", "é:x", "xmlns", "xmlns:wire"];
 
 for (const name of NAMES) {
-  test(`an attribute named ${name} does not stop the picture, and stays in the page copy`, async ({ page }) => {
+  test(`an attribute named ${name} does not stop the picture, and its name stays in the page copy`, async ({ page }) => {
     await show(page, `<button ${name}="open = true">Account</button>`);
     const { copy, copyAfter, fault, png } = await draw(page);
     expect(fault).toBeNull();
-    expect(copy).toContain(`${name}="open = true"`);
+    expect(copy).toContain(`${name}=""`);
+    expect(copy).not.toContain("open = true");
     expect(copyAfter).toBe(copy);
     expect(await differing(page, png)).toBeLessThan(10);
   });
 }
+
+test("a drawing saved by an editor, with a namespace of its own, is drawn", async ({ page }) => {
+  await show(page, `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:ed="http://editor.test/ns" ed:name="x" width="40" height="40"><rect width="40" height="40" fill="#0a0"/></svg>`);
+  await page.evaluate(() => {
+    const svg = document.querySelector("svg")!;
+    svg.setAttributeNS("http://www.w3.org/2000/xmlns/", "xmlns:own", "http://editor.test/own");
+  });
+  const { fault, png } = await draw(page);
+  expect(fault).toBeNull();
+  expect(await differing(page, png)).toBeLessThan(10);
+});
 
 test("an element name and characters XML refuses do not stop the picture", async ({ page }) => {
   await show(page, `<p>Pasted <o:p style="color:red">from Word</o:p> <span id="t"></span></p><svg width="20" height="20" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><defs><rect id="r" width="20" height="20"/></defs><use xlink:href="#r"/></svg>`);
@@ -154,6 +166,46 @@ test("fields stay blank, frames and closed shadow roots stay out, and a long pag
     expect(svg).not.toContain(secret);
   }
   expect(svg).toContain("Row 1499");
+});
+
+for (const privacy of [false, true]) {
+  test(`a whole report carries no blanked value, with privacy mode ${privacy ? "on" : "off"}`, async ({ page }) => {
+    const S = "QX77-Fixture";
+    await page.route("http://host.test/**", (r) =>
+      r.fulfill({
+        contentType: "text/html",
+        body: `<!doctype html><html><head><title>Register ${S}</title><style>.tag::before{content:attr(data-ref)}input{border:1px solid #888}</style></head>
+          <body><main wire:snapshot='{"ref":"${S}"}' x-data="{ref:'${S}'}" style="--ref:'${S}'"><h1>Officials register</h1>
+          <section id="sec" aria-label="For ${S}"><label>Reference <input id="ref" data-annotatie-mask @input="save('${S}')" placeholder="${S}" value="${S}"></label>
+          <input type="password" value="${S}"><input type="hidden" value="${S}-hidden"><input type="radio" data-annotatie-mask checked>
+          <span class="tag" data-ref="${S}" style="--ref:${S}">tag</span><p id="echo">Saved ${S} just now</p><canvas data-annotatie-mask width="40" height="20"></canvas>
+          <svg width="80" height="20"><title>${S}</title><text x="0" y="14">${S}</text></svg><button wire:click="go('${S}')">Export</button></section></main></body></html>`,
+      }),
+    );
+    await page.goto(`http://host.test/register?ref=${S}&token=tok-Fixture&page=2`);
+    await page.evaluate(`${bundle};window.cap = cap`);
+    const sent = await page.evaluate(async (privacy) => {
+      const job = new cap.CaptureJob(document, { target: document.getElementById("sec"), privacy });
+      await job.shotDone;
+      const clone = cap.clonePage(document, { target: null, privacy });
+      const svg = cap.viewportSvg(clone, { width: innerWidth, height: innerHeight }, { x: 0, y: 0 });
+      return { copy: job.htmlText ?? "", svg, record: JSON.stringify({ context: job.context, part: job.part }), stage: job.shotStage, files: Object.keys(job.files()).sort() };
+    }, privacy);
+    expect(sent.stage).toBe("ready");
+    expect(sent.files).toEqual(privacy ? [] : ["closeup", "html", "page", "pageMarked"]);
+    for (const where of ["copy", "svg", "record"] as const) for (const s of [S, "tok-Fixture"]) expect(sent[where], `${s} in ${where}`).not.toContain(s);
+    if (!privacy) for (const kept of ["Officials register", "wire:snapshot", "Export", "just now"]) expect(sent.copy).toContain(kept);
+  });
+}
+
+test("a real screen picture is painted over wherever the page shows a private value", async ({ page }) => {
+  await show(page, `<input data-annotatie-mask value="QX77-Fixture"><p id="echo">Saved QX77-Fixture just now</p><p id="other">Another line</p>`);
+  const [echo, covered] = await page.evaluate(() => {
+    const r = document.getElementById("echo")!.getBoundingClientRect();
+    return [r.top, cap.maskedBoxes(document, false).map((b) => b.y)];
+  });
+  expect(covered).toHaveLength(2);
+  expect(Math.abs(covered[1]! - echo)).toBeLessThan(8);
 });
 
 test("a drawing that fails says why, without anything from the page", async ({ page }) => {

@@ -3,6 +3,7 @@
 
 import { createHash } from "node:crypto";
 import {
+  NO_CAPTURE_WORDS,
   AGENT_SCOPES,
   type AgentGrant,
   type AgentScope,
@@ -627,7 +628,7 @@ export class Service {
     await this.access(p, siteId, "viewer", "capture:read");
     const item = await this.getItemRec(siteId, itemId);
     if (p.kind === "widget" && item.kind !== "report") throw new HttpError(404, "not_found");
-    if (!item.capture?.confirmed || !item.capture.files[file as CaptureFile]) throw new HttpError(404, "not_found", "That part of the capture was not sent.");
+    if (!item.capture?.confirmed || !item.capture.files[file as CaptureFile]) throw new HttpError(404, "not_found", item.capture?.context.privacyMode ? NO_CAPTURE_WORDS : "That part of the capture was not sent.");
     return { item, file: file as CaptureFile };
   }
 
@@ -1462,6 +1463,7 @@ function parseCaptureIntent(v: unknown): Capture | undefined {
     capturedAt: str(ctx.capturedAt, "capturedAt", 40, true) ?? new Date().toISOString(),
     method: method as "dom" | "screen" | "none",
     masked: ctx.masked && typeof ctx.masked === "object" ? { fields: n((ctx.masked as Record<string, unknown>).fields), elements: n((ctx.masked as Record<string, unknown>).elements) } : undefined,
+    ...(ctx.privacyMode === true ? { privacyMode: true as const } : {}),
     notes: Array.isArray(ctx.notes) ? ctx.notes.slice(0, 10).map((x) => String(x).slice(0, 200)) : undefined,
   };
   let part: Capture["part"];
