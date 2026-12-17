@@ -162,3 +162,16 @@ run "switch_on_keeps_web_acl_and_origin_lock" {
     error_message = "switch on: no custom response-headers policies"
   }
 }
+
+run "ipv6_off_serves_ipv4_only" {
+  command = apply
+
+  variables {
+    ipv6_enabled = false
+  }
+
+  assert {
+    condition     = aws_cloudfront_distribution.this.is_ipv6_enabled == false
+    error_message = "ipv6_enabled = false must turn IPv6 off on the distribution"
+  }
+}

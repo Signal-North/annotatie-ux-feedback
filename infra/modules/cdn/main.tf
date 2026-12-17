@@ -31,6 +31,12 @@ variable "captures_origin" {
   type        = string
 }
 
+variable "ipv6_enabled" {
+  description = "Serve the distribution over IPv6 as well as IPv4. false = IPv4 only: clients on a network whose IPv6 route to CloudFront drops connections (seen 17 Dec 2026: ECONNRESET on most IPv6 TLS handshakes to every CloudFront host, IPv4 clean) cannot be sent down it."
+  type        = bool
+  default     = true
+}
+
 variable "web_acl_arn" {
   description = "WAF web ACL (scope CLOUDFRONT) for the distribution. null = none."
   type        = string
@@ -229,7 +235,7 @@ resource "aws_cloudfront_distribution" "this" {
   aliases             = [var.domain_name]
   default_root_object = "index.html"
   http_version        = "http2and3"
-  is_ipv6_enabled     = true
+  is_ipv6_enabled     = var.ipv6_enabled
   # The Free plan refuses any price class but the default ("not eligible for this subscription tier").
   price_class = var.cloudfront_free_plan_layout ? "PriceClass_All" : "PriceClass_100"
   web_acl_id  = var.web_acl_arn
