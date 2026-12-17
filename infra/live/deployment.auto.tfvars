@@ -15,3 +15,6 @@ origin_secret_rotated = "2026-12-12"
 # CloudFront flat-rate Free plan for the distribution and its web ACL (D-679, D-680).
 cloudfront_free_plan        = true
 cloudfront_free_plan_layout = true
+
+# IPv4 only: a client network's IPv6 route to CloudFront reset most TLS handshakes (17 Dec 2026, #8).
+cloudfront_ipv6 = false
