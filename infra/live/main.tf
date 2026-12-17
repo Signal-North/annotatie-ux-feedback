@@ -256,6 +256,7 @@ module "cdn" {
   api_origin_domain          = module.api.origin_domain
   captures_origin            = "https://${module.data.captures_regional_domain}"
   web_acl_arn                = module.edge.web_acl_arn
+  ipv6_enabled               = var.cloudfront_ipv6
   origin_lock                = var.origin_lock
   origin_secret              = var.origin_lock ? random_password.origin[0].result : ""
   # The Free plan refuses any price class but PriceClass_All; without it, today's PriceClass_100.
@@ -346,10 +347,11 @@ moved {
   to   = cloudflare_dns_record.site[0]
 }
 
-# edge_provider = "aws": the hostname -> CloudFront as A and AAAA aliases (the distribution has IPv6 on) in the
-# existing Route 53 zone.
+# edge_provider = "aws": the hostname -> CloudFront in the existing Route 53 zone, an A alias, and an AAAA alias
+# only when the distribution serves IPv6 (cloudfront_ipv6). A Cloudflare CNAME to cloudfront.net follows the
+# distribution's own setting.
 resource "aws_route53_record" "site" {
-  for_each = var.edge_provider == "aws" ? toset(["A", "AAAA"]) : toset([])
+  for_each = var.edge_provider == "aws" ? toset(var.cloudfront_ipv6 ? ["A", "AAAA"] : ["A"]) : toset([])
   zone_id  = module.edge.route53_zone_id
   name     = var.domain_name
   type     = each.key

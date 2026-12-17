@@ -45,6 +45,12 @@ variable "cloudflare_proxied" {
   }
 }
 
+variable "cloudfront_ipv6" {
+  description = "Serve the site over IPv6 too (distribution IPv6 on, and with the AWS edge an AAAA record). false = IPv4 only: on 17 Dec 2026 a client network's IPv6 route to CloudFront reset most TLS handshakes (every CloudFront host, IPv4 clean), so Claude Code's connector sign-in, which needs several connections in a row, failed."
+  type        = bool
+  default     = true
+}
+
 variable "build_sha" {
   description = "The commit being deployed; shown by /api/health."
   type        = string
