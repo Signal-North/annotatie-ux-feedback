@@ -1,5 +1,7 @@
 # The live root planned in both edge modes with mock providers (no AWS, no Cloudflare, no state).
 # Run from infra/live: tofu init -backend=false && tofu test -test-directory=test
+# Every switch is set here, so a deployment's infra/live/deployment.auto.tfvars (which tofu test also reads)
+# does not change what the runs test.
 
 mock_provider "aws" {
   mock_data "aws_caller_identity" {
@@ -80,7 +82,14 @@ mock_provider "random" {}
 mock_provider "archive" {}
 
 variables {
-  domain_name = "feedback.example.com"
+  domain_name                 = "feedback.example.com"
+  edge_provider               = "cloudflare"
+  route53_zone                = null
+  waf_enabled                 = false
+  origin_lock                 = false
+  origin_secret_rotated       = ""
+  cloudfront_free_plan        = false
+  cloudfront_free_plan_layout = false
 }
 
 run "defaults_are_todays_cloudflare_edge" {
@@ -131,8 +140,26 @@ run "aws_edge_with_waf_origin_lock_and_free_plan" {
   }
 
   assert {
+    condition     = module.edge.web_acl_rule_names == ["aws-common-rule-set", "ip-rate-limit"]
+    error_message = "Free plan: the web ACL carries no label-match rule (the plan refuses it)"
+  }
+
+  assert {
     condition     = length(random_password.origin) == 1 && contains(keys(local.edge_env), "ORIGIN_SECRET")
     error_message = "origin lock: one secret, passed to the Lambdas"
+  }
+}
+
+run "waf_without_the_plan_keeps_the_path_scoped_rule" {
+  command = plan
+
+  variables {
+    waf_enabled = true
+  }
+
+  assert {
+    condition     = module.edge.web_acl_rule_names == ["aws-common-rule-set", "ip-rate-limit", "oauth-loopback"]
+    error_message = "WAF off the Free plan: the loopback rules still block outside /oauth/"
   }
 }
 

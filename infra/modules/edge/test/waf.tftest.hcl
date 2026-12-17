@@ -65,6 +65,30 @@ run "no_loopback_rules_means_no_extra_rule" {
   }
 }
 
+run "free_plan_mode_only_counts_and_adds_no_rule" {
+  command = plan
+
+  variables {
+    oauth_loopback_path_scoped = false
+    oauth_loopback_rules = {
+      GenericRFI_BODY           = "awswaf:managed:aws:core-rule-set:GenericRFI_Body"
+      GenericRFI_QUERYARGUMENTS = "awswaf:managed:aws:core-rule-set:GenericRFI_QueryArguments"
+    }
+  }
+
+  assert {
+    condition     = length([for r in aws_wafv2_web_acl.this[0].rule : r if r.name == "oauth-loopback"]) == 0
+    error_message = "a Free-plan ACL must not carry the label-match rule"
+  }
+
+  assert {
+    condition = toset([
+      for o in one([for r in aws_wafv2_web_acl.this[0].rule : r if r.name == "aws-common-rule-set"]).statement[0].managed_rule_group_statement[0].rule_action_override : o.name
+    ]) == toset(["SizeRestrictions_BODY", "CrossSiteScripting_BODY", "GenericRFI_BODY", "GenericRFI_QUERYARGUMENTS"])
+    error_message = "the loopback rules must still count"
+  }
+}
+
 run "one_loopback_rule_is_refused" {
   command = plan
 
