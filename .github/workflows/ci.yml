@@ -1,7 +1,7 @@
 name: ci
 
 # Every PR: tests, build, and an OpenTofu plan with the read-only plan role.
-# No secrets: AWS by OIDC; DNS is Route 53 in the same account (fork: no Cloudflare).
+# No secrets: AWS by OIDC; with the Cloudflare edge, a read-only Cloudflare token read from SSM.
 
 on:
   pull_request:
@@ -81,31 +81,57 @@ jobs:
         working-directory: infra/modules/cdn
         run: tofu init -backend=false -input=false && tofu test -test-directory=test
 
-      - name: Test the web ACL rules (mock provider, no AWS)
-        working-directory: infra/modules/edge-aws
+      - name: Test the edge in both DNS modes and the web ACL rules (mock providers, no AWS)
+        working-directory: infra/modules/edge
         run: tofu init -backend=false -input=false && tofu test -test-directory=test
+
+      - name: Test the live root in both edge modes (mock providers, no AWS, no state)
+        working-directory: infra/live
+        run: tofu init -backend=false -input=false && tofu test -test-directory=test && rm -rf .terraform
 
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/annotatie-gh-plan
           aws-region: ${{ vars.AWS_REGION }}
 
+      # Only the Cloudflare edge (edge_provider = "cloudflare") needs a token; the bootstrap sets the variable then.
+      - name: Read-only Cloudflare token from SSM
+        if: vars.CF_READ_TOKEN_PARAM != ''
+        run: |
+          token=$(aws ssm get-parameter --name "${{ vars.CF_READ_TOKEN_PARAM }}" --with-decryption --query Parameter.Value --output text)
+          echo "::add-mask::$token"
+          echo "CLOUDFLARE_API_TOKEN=$token" >> "$GITHUB_ENV"
+
       - name: Plan
         working-directory: infra/live
+        env:
+          # Optional settings, passed only when the repository variable is set, so they never override a
+          # deployment's committed infra/live/deployment.auto.tfvars with an empty value (README: Hosting options).
+          OPT_cloudflare_zone: ${{ vars.CLOUDFLARE_ZONE }}
+          OPT_route53_zone: ${{ vars.ROUTE53_ZONE }}
+          OPT_cloudfront_free_plan: ${{ vars.CLOUDFRONT_FREE_PLAN }}
+          OPT_cloudfront_free_plan_layout: ${{ vars.CLOUDFRONT_FREE_PLAN_LAYOUT }}
         run: |
+          opt=()
+          for v in cloudflare_zone route53_zone cloudfront_free_plan cloudfront_free_plan_layout; do
+            val=$(printenv "OPT_$v" || true)
+            if [ -n "$val" ]; then opt+=(-var "$v=$val"); fi
+          done
           tofu init -input=false \
             -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
             -backend-config="region=${{ vars.AWS_REGION }}"
           tofu plan -input=false -lock=false -out=tfplan \
             -var "aws_region=${{ vars.AWS_REGION }}" \
             -var "domain_name=${{ vars.DOMAIN_NAME }}" \
-            -var "route53_zone=${{ vars.ROUTE53_ZONE }}" \
-            -var "cloudfront_free_plan=${{ vars.CLOUDFRONT_FREE_PLAN || 'false' }}" \
             -var "build_sha=${{ github.sha }}" \
-            -var "cloudfront_free_plan_layout=${{ vars.CLOUDFRONT_FREE_PLAN_LAYOUT || 'true' }}"
+            "${opt[@]}"
           tofu show -json tfplan > plan.json
           tofu show -no-color tfplan | tail -n 60 >> "$GITHUB_STEP_SUMMARY"
 
-      # The WAF web ACL is agreed (D-679) and covered by the CloudFront flat-rate plan.
+      # A web ACL is a fixed cost unless the distribution is on the CloudFront flat-rate plan; it is planned only
+      # when the deployment sets waf_enabled (docs/cost-register.md), so only then is it allowed.
       - name: Cost guard (no fixed-cost resources)
-        run: node tools/cost-guard/cli.mjs infra/live/plan.json --allow aws_wafv2_web_acl
+        run: |
+          allow=()
+          if [ "$(jq -r '.variables.waf_enabled.value' infra/live/plan.json)" = "true" ]; then allow+=(--allow aws_wafv2_web_acl); fi
+          node tools/cost-guard/cli.mjs infra/live/plan.json "${allow[@]}"

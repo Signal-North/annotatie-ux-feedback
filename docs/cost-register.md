@@ -30,7 +30,7 @@ Fixed means it's charged whether or not anyone uses the system. Each one has a d
 | C-3 | ~~Route 53 hosted zone~~ | ~~$0.50 / month~~ → **$0** | — | **Removed:** DNS is on Cloudflare Free | — |
 | C-4 | ~~Domain registration~~ | → **$0** | — | **Removed:** you already own `consulteasy.co.uk` | — |
 | C-5 | ~~Changing the domain later~~ | — | — | **Removed:** the platform starts on its final domain, so the OAuth issuer and passkeys never move | — |
-| C-6 | **AWS WAF** (rate limiting, bot rules) | **$5.00 / month per web ACL** + $1 per rule | No | **Not used.** Use API Gateway throttling (free) + per-site/per-user limits held in DynamoDB + Lambda reserved concurrency as a hard ceiling (free) | Cloudflare's proxy has free DDoS protection and one free rate-limiting rule (§5, option B), at $0 instead of ≥ $6/month |
+| C-6 | **AWS WAF** (rate limiting, bot rules) | **$5.00 / month per web ACL** + $1 per rule | No | **Not used by default** (an all-AWS deployment may opt in with `waf_enabled`, §7). Use API Gateway throttling (free) + per-site/per-user limits held in DynamoDB + Lambda reserved concurrency as a hard ceiling (free) | Cloudflare's proxy has free DDoS protection and one free rate-limiting rule (§5, option B), at $0 instead of ≥ $6/month |
 | C-7 | **Secrets Manager** | $0.40 / month per secret | No | **Not used.** SSM Parameter Store standard tier (free) | — |
 | C-8 | **CloudWatch alarms** | $0.10 / month per alarm beyond the 10 always-free | No | **≤ 5 alarms** (API 5xx, Lambda errors, throttles, DynamoDB system errors, budget). Inside the free 10 | Drop alarms, rely on the AWS Budget email |
 | C-9 | **CloudWatch dashboards** | $3.00 / month each beyond 3 free | No | **None.** The board shows health; logs go to Logs Insights on demand | — |
@@ -73,7 +73,7 @@ Fixed means it's charged whether or not anyone uses the system. Each one has a d
 | Report captures (added 6 Nov 2026) | ≈ 0.5 MB per report in S3 (screenshot ×2, close-up, gzipped page copy): 10k reports ≈ 5 GB ≈ $0.12 / month; 4 uploads per report | Storage, which you accepted. No fixed cost: no image Lambda, no headless browser, and an S3 lifecycle rule (free) instead of a clean-up job (`capture-design.md` §9) |
 | Phone notifications, M1 (added 6 Nov 2026) | Free: the browsers' push services (Apple, Google, Mozilla) charge nothing. One Lambda invocation per notification, inside the existing API function; a few DynamoDB rows per device; the VAPID key pair as one SSM SecureString (standard tier, free) | No fixed cost. Sends only happen when a draft or decision is created (`design/PT-2-mobile-ux-pass.md` §6) |
 | Lambdas for auth, MCP and jobs, the data table, the captures bucket, the retention schedule (added 6 Nov 2026, P1–P5) | All on demand: three more functions (no provisioned concurrency), DynamoDB on demand with PITR (C-10), an S3 bucket with lifecycle rules, one EventBridge Scheduler run a day (14M free invocations a month), two CloudFront response-header policies and API Gateway routes (no charge). Signing key, cookie keys and VAPID keys as SSM standard SecureStrings, made by the Lambdas themselves | No fixed cost added. The cost guard checks every plan |
-| CloudFront Free-plan layout (added 8 Dec 2026, §7) | With `cloudfront_free_plan_layout = true`, one viewer-response CloudFront Function on static responses: $0.10 / M invocations on pay as you go, 2M a month free. Whether a flat-rate plan covers function invocations is not documented | Off by default. No fixed cost |
+| CloudFront Free-plan layout (added 8 Dec 2026, §6) | With `cloudfront_free_plan_layout = true`, one viewer-response CloudFront Function on static responses: $0.10 / M invocations on pay as you go, 2M a month free. Whether a flat-rate plan covers function invocations is not documented | Off by default. No fixed cost |
 
 ## 5. Cloudflare (added 5 Nov 2026)
 
@@ -103,28 +103,12 @@ variable (`cloudflare_proxied = true`) later, if you see abuse that API Gateway 
 **"Cloudflare for everything"** (Workers + D1 + R2 instead of AWS) would also be about $0. It would mean
 dropping your AWS target and rewriting the hosting design, so it isn't proposed. Say if you want it costed.
 
-## 6. Signal North fork: all AWS (D-679)
-
-The Signal-North fork uses no Cloudflare. The hostname's zone is an existing Route 53 hosted zone in the
-deploy account (not created here, so C-3 is the zone owner's existing cost), and C-6 is **used**: one WAF
-web ACL (`annotatie-edge`, AWS common rule set + a per-IP rate rule, logging off) on the one distribution.
-The workflows pass `--allow aws_wafv2_web_acl` to the cost guard. Without a flat-rate plan the ACL costs
-about $7/month (C-6). The CloudFront flat-rate **Free** plan bundles WAF and DDoS protection at $0; the live
-root subscribes the distribution and its web ACL to it when `cloudfront_free_plan = true` (repository variable
-`CLOUDFRONT_FREE_PLAN`), off by default. Before switching it on: an account holds at most three Free plans,
-and as documented the Free plan allows only AWS-managed response-headers policies (the default layout uses two
-custom ones, `annotatie-static` with the portal's CSP and `annotatie-sdk` with CORS) and five cache behaviours
-(the default layout has seven). Setting `cloudfront_free_plan = true` therefore also switches the distribution to
-the Free-plan layout (§7: `cloudfront_free_plan || cloudfront_free_plan_layout`); the layout can be tried alone
-first. Whether the plan accepts the origin custom header is not documented. The origin lock is built: CloudFront sends a secret `x-origin-verify` header and
-the API, auth and MCP Lambdas refuse requests without it.
-
 Sources: [AWS KMS pricing](https://aws.amazon.com/kms/pricing/), [CloudFront pricing and flat-rate plans](https://aws.amazon.com/cloudfront/pricing/),
 [flat-rate plans announcement](https://aws.amazon.com/about-aws/whats-new/2025/11/aws-flat-rate-pricing-plans),
 [CloudFront OAC with Lambda function URLs](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-lambda.html),
 [OpenTofu S3 native locking](https://oneuptime.com/blog/post/2026-03-20-native-s3-state-locking-opentofu-1-10/view).
 
-## 7. CloudFront flat-rate Free plan (added 8 Dec 2026)
+## 6. CloudFront flat-rate Free plan (added 8 Dec 2026)
 
 **Cost: $0 a month** on the Free plan: 1M requests and 100 GB a month, with no overage charges (sustained
 excess may mean fewer edge locations), DDoS protection, an AWS WAF web ACL with up to 5 rules, and a 5 GB
@@ -140,9 +124,20 @@ fees and, where a web ACL is wanted anyway, its $5 + $1/rule a month (C-6).
 | AWS-managed response-headers policies only | 2 custom (`annotatie-static`, `annotatie-sdk`) | none custom: a viewer-response CloudFront Function sets the same headers, from the same map |
 | AWS-managed cache and origin-request policies only | already managed | already managed |
 
-**The deployer's concern, not this repository's:** the subscription itself, the CLOUDFRONT-scope web ACL
-the plan requires (one per distribution, never shared; it can't be removed while subscribed), and any
-origin lock. A subscribed distribution can't be deleted until the plan is cancelled; a Free plan cancels
-at once. The layout switch costs nothing on its own and is off by default.
+**The subscription itself** is the switch `cloudfront_free_plan` (§7), off by default. It needs the
+CLOUDFRONT-scope web ACL the plan requires (`waf_enabled`; one per distribution, never shared; it can't be
+removed while subscribed). A subscribed distribution can't be deleted until the plan is cancelled; a Free
+plan cancels at once. The layout switch costs nothing on its own and is off by default.
 
 Source: [CloudFront flat-rate pricing plans](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/flat-rate-pricing-plan.html).
+
+## 7. Hosting options: all-AWS edge, WAF, origin lock (added 17 Dec 2026)
+
+All off by default (README: Hosting options); the defaults are §5's Cloudflare edge at $0.
+
+| Switch | Cost | Notes |
+|---|---|---|
+| `edge_provider = "aws"` | $0 here: DNS goes in an **existing** Route 53 hosted zone in the account, looked up, never created, so C-3 is the zone owner's existing $0.50 / month. Queries to alias records pointing at CloudFront are free | No Cloudflare account or token |
+| `waf_enabled = true` | C-6 **used**: one web ACL `annotatie-edge` (AWS common rule set + a per-IP rate rule, logging off), about $7 / month, or $0 inside the flat-rate plan (§6) | The cost guard allows `aws_wafv2_web_acl` only in a plan where `waf_enabled` is `true` |
+| `origin_lock = true` | $0: one custom origin header and a generated secret in state | Whether the Free plan accepts an origin custom header is not documented; AWS refuses the subscription if it does not |
+| `cloudfront_free_plan = true` | $0 (§6) | Needs `waf_enabled`; brings the Free-plan layout and `PriceClass_All`, which the plan requires and which costs nothing more on the plan |

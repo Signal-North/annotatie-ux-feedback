@@ -12,12 +12,18 @@ output "cloudfront_domain" {
 }
 
 output "api_origin_domain" {
-  description = "The raw execute-api host; the deploy smoke test proves it refuses requests (origin lock)."
+  description = "The raw execute-api host; with origin_lock the deploy smoke test proves it refuses requests."
   value       = module.api.origin_domain
 }
 
+output "origin_lock" {
+  description = "Whether the origin lock is on (the deploy smoke test checks the raw API host only then)."
+  value       = var.origin_lock
+}
+
 output "web_acl_arn" {
-  value = module.edge.web_acl_arn
+  description = "null unless waf_enabled."
+  value       = module.edge.web_acl_arn
 }
 
 output "response_headers" {

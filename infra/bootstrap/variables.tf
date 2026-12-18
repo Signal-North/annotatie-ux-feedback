@@ -59,17 +59,56 @@ variable "create_github_oidc_provider" {
   default     = true
 }
 
+variable "edge_provider" {
+  description = "Where the hostname's DNS lives, as in infra/live: \"cloudflare\" (the Cloudflare token parameters and their policies) or \"aws\" (Route 53 permissions for the deploy role, ROUTE53_ZONE for the workflows). null = \"aws\" when route53_zone is set, else \"cloudflare\"."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.edge_provider == null || contains(["cloudflare", "aws"], coalesce(var.edge_provider, "cloudflare"))
+    error_message = "edge_provider must be \"cloudflare\" or \"aws\"."
+  }
+  validation {
+    condition     = var.edge_provider != "aws" || var.route53_zone != null
+    error_message = "edge_provider = \"aws\" needs route53_zone."
+  }
+}
+
+variable "edge_waf_permissions" {
+  description = "Let the deploy role manage the WAF web ACL and the CloudFront flat-rate plan subscription (infra/live waf_enabled, cloudfront_free_plan). null = with the AWS edge only."
+  type        = bool
+  default     = null
+}
+
+variable "route53_zone" {
+  description = "edge_provider = \"aws\": the existing public Route 53 hosted zone (in this account) that holds domain_name."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.route53_zone == null || endswith(var.domain_name, ".${coalesce(var.route53_zone, "-")}")
+    error_message = "domain_name must be a name inside route53_zone."
+  }
+}
+
 variable "domain_name" {
   description = "The platform's hostname."
   type        = string
   default     = "annotatie.consulteasy.co.uk"
 }
 
-variable "route53_zone" {
-  description = "The existing public Route 53 hosted zone (in this account) that holds domain_name."
+variable "cloudflare_zone" {
+  description = "edge_provider = \"cloudflare\": the Cloudflare zone that holds domain_name."
   type        = string
-  validation {
-    condition     = endswith(var.domain_name, ".${var.route53_zone}")
-    error_message = "domain_name must be a name inside route53_zone."
-  }
+  default     = "consulteasy.co.uk"
+}
+
+variable "cloudflare_token_parameter" {
+  description = "SSM SecureString holding the Cloudflare API token (DNS Edit on the zone). You put it there by CLI; OpenTofu never sees its value."
+  type        = string
+  default     = "/annotatie/cloudflare/api-token"
+}
+
+variable "cloudflare_read_token_parameter" {
+  description = "SSM SecureString holding a read-only Cloudflare token (Zone Read + DNS Read), used by PR plans."
+  type        = string
+  default     = "/annotatie/cloudflare/api-token-read"
 }
