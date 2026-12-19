@@ -27,6 +27,7 @@ import {
   type Passkey,
   type PersonalAccessToken,
   type Preferences,
+  type ReportUpdate,
   type Role,
   type Site,
   type SiteCounts,
@@ -42,7 +43,9 @@ import {
   reqStr,
   roleAtLeast,
   str,
+  UNDO_WINDOW_MS,
   visibleToUsers,
+  type WidgetUpdates,
 } from "@annotatie/core";
 import { Db, type Rec, isConditionFailure, strip, ttlAt } from "./db.js";
 import type { AgentPrincipal, PersonPrincipal, Principal, WidgetPrincipal } from "./principal.js";
@@ -71,6 +74,8 @@ const DEFAULT_PREFS: Preferences = { quietHours: null, push: { drafts: true, dec
 
 type SiteRec = Site & { nextNumber?: number };
 type ItemRec = Item & { visibleCount?: number };
+/** A host-site user on one site: when they were last shown updates, and when the first-use explanation. */
+type SiteUserRec = { createdAt: string; toldAt: string; introAt?: string };
 
 export class Service {
   constructor(
@@ -719,6 +724,8 @@ export class Service {
       if (!ITEM_STATUSES.includes(body.status as ItemStatus)) throw new HttpError(400, "invalid_request", `status must be one of ${ITEM_STATUSES.join(", ")}.`);
       set.status = body.status;
       if (body.status === "resolved") set.resolvedAt = this.now().toISOString();
+      // For the widget's "Updates on your reports": when it moved, so the person is told once.
+      if (body.status === "in_progress" && item.status !== "in_progress") set.inProgressAt = this.now().toISOString();
       if (body.status === "closed") {
         set.closedAt = this.now().toISOString();
         if (!item.resolvedAt) set.resolvedAt = set.closedAt;
@@ -759,6 +766,83 @@ export class Service {
     }
     await this.log(p.siteId, "item.updated", p, { itemId, detail: { status: "closed", by: "reporter" } });
     return widgetItem(strip<ItemRec>(r)!);
+  }
+
+  // ------------------------------------------------------------------ updates on a person's reports (widget)
+
+  /** The person's record on this site; the first read makes it, so news starts from their first check. */
+  private async siteUser(p: WidgetPrincipal): Promise<SiteUserRec> {
+    const pk = `SITE#${p.siteId}`;
+    const sk = `SITEUSER#${p.userId}`;
+    const r = await this.db.get<SiteUserRec & Rec>(pk, sk, true);
+    if (r) return r;
+    const at = this.now().toISOString();
+    if (await this.db.putNew({ pk, sk, createdAt: at, toldAt: at })) return { createdAt: at, toldAt: at };
+    return (await this.db.get<SiteUserRec & Rec>(pk, sk, true))!;
+  }
+
+  /**
+   * What changed on the person's own reports since they were last shown it: replies they can now see from
+   * anyone else, and the team marking a report resolved or in progress. `intro` asks for the first-use
+   * explanation: never shown, and no reports yet.
+   */
+  async updatesFor(p: WidgetPrincipal): Promise<WidgetUpdates> {
+    await this.access(p, p.siteId, "viewer");
+    const rec = await this.siteUser(p);
+    const now = this.now();
+    const told = rec.toldAt;
+    const mine = (await this.siteItems(p.siteId)).filter((i) => i.kind === "report" && i.reporter?.kind === "user" && i.reporter.id === p.userId) as Array<
+      ItemRec & { resolvedAt?: string; inProgressAt?: string }
+    >;
+    const updates: ReportUpdate[] = [];
+    for (const i of mine) {
+      // An approved reply becomes visible 10 seconds after lastTeamReplyAt; only then can it be news.
+      const maybe =
+        (!!i.lastTeamReplyAt && Date.parse(i.lastTeamReplyAt) + UNDO_WINDOW_MS > Date.parse(told)) || (!!i.lastUserMessageAt && i.lastUserMessageAt > told);
+      const replies = maybe
+        ? (await this.db.query<Message & Rec>(`ITEM#${i.id}`, { prefix: "MSG#" }))
+            .map((r) => strip<Message>(r)!)
+            .filter((m) => visibleToUsers(m, now) && m.releaseAt! > told && !(m.author.kind === "user" && m.author.id === p.userId))
+            .sort((a, b) => a.releaseAt!.localeCompare(b.releaseAt!) || a.id.localeCompare(b.id))
+        : [];
+      const status =
+        i.status === "resolved" && !!i.resolvedAt && i.resolvedAt > told
+          ? "resolved"
+          : i.status === "in_progress" && !!i.inProgressAt && i.inProgressAt > told
+            ? "in_progress"
+            : undefined;
+      if (!replies.length && !status) continue;
+      const latest = replies.at(-1);
+      const statusAt = status === "resolved" ? i.resolvedAt : status === "in_progress" ? i.inProgressAt : undefined;
+      updates.push({
+        item: widgetItem(i),
+        replies: replies.length,
+        authors: new Set(replies.map((m) => `${m.author.kind}:${m.author.id}`)).size,
+        ...(latest ? { latest: { author: latest.author.name, body: shorten(latest.body, 280), at: latest.releaseAt! } } : {}),
+        ...(status ? { status } : {}),
+        at: [latest?.releaseAt, statusAt].filter((t): t is string => !!t).sort().at(-1)!,
+      });
+    }
+    updates.sort((a, b) => b.at.localeCompare(a.at));
+    return { asAt: now.toISOString(), since: told, intro: !rec.introAt && !mine.length, updates };
+  }
+
+  /**
+   * The person was shown the updates read at `asAt` (and, with `intro`, the first-use explanation). Only
+   * moves forward, and never past now, so news that arrived while the dialogue was open is kept for next time.
+   */
+  async markUpdatesSeen(p: WidgetPrincipal, body: { asAt?: unknown; intro?: unknown }): Promise<void> {
+    await this.access(p, p.siteId, "viewer");
+    const asAt = typeof body.asAt === "string" ? Date.parse(body.asAt) : Number.NaN;
+    if (Number.isNaN(asAt)) throw new HttpError(400, "invalid_request", "asAt must be the asAt time from the updates.");
+    if (body.intro !== undefined && typeof body.intro !== "boolean") throw new HttpError(400, "invalid_request", "intro must be true or false.");
+    const rec = await this.siteUser(p);
+    const now = this.now();
+    const told = new Date(Math.min(asAt, now.getTime())).toISOString();
+    const set: Record<string, unknown> = {};
+    if (told > rec.toldAt) set.toldAt = told;
+    if (body.intro === true && !rec.introAt) set.introAt = now.toISOString();
+    if (Object.keys(set).length) await this.db.update(`SITE#${p.siteId}`, `SITEUSER#${p.userId}`, set);
   }
 
   // ------------------------------------------------------------------ messages and the gate
@@ -1518,8 +1602,13 @@ function parseDecision(v: unknown, asker?: Decision["asker"]): Decision {
 }
 
 function summarise(text: string): string {
+  return shorten(text, 80);
+}
+
+/** One line of at most `max` characters, whitespace collapsed. */
+function shorten(text: string, max: number): string {
   const one = text.replace(/\s+/g, " ").trim();
-  return one.length > 80 ? `${one.slice(0, 77)}…` : one;
+  return one.length > max ? `${one.slice(0, max - 3)}…` : one;
 }
 
 function sha256(s: string | Buffer): string {
