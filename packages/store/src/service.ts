@@ -1479,7 +1479,7 @@ function parseCaptureIntent(v: unknown): Capture | undefined {
       label: str(pr.label, "part.label", 300, true),
       box: { page: rect(box.page), screenshot: rect(box.screenshot) },
       role: str(pr.role, "part.role", 60, true),
-      name: str(pr.name, "part.name", 300, true),
+      name: typeof pr.name === "string" ? pr.name.slice(0, 300) : undefined,
       text: typeof pr.text === "string" ? pr.text.slice(0, 500) : undefined,
       outerHTML: typeof pr.outerHTML === "string" ? pr.outerHTML.slice(0, 8192) : undefined,
       ancestors: Array.isArray(pr.ancestors) ? pr.ancestors.slice(0, 30).map((a) => String(a).slice(0, 200)) : undefined,

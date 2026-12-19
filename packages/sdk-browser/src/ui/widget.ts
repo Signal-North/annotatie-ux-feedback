@@ -585,6 +585,8 @@ export class Widget {
     if (!slot || !this.compose) return;
     const had = this.root.activeElement?.id;
     slot.innerHTML = this.captureHtml(this.compose);
+    // The block grows when the screenshot arrives: placed again, so the card's buttons stay on the screen.
+    this.placePopover();
     if (had === "rw-see" || had === "rw-thumb") this.q<HTMLElement>(`#${had}`)?.focus();
   }
 
