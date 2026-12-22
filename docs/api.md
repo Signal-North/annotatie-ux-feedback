@@ -80,6 +80,8 @@ its `releaseAt`.
 | `POST /api/w/items/{i}/messages` | `{ body }` (≤ 5,000 characters) → `Message` (on a resolved or closed report, it opens again) |
 | `POST /api/w/items/{i}/close` | → `Item` with `status=closed`. The reporter confirms a `resolved` report is sorted; only their own report; `409 not_resolved` otherwise |
 | `GET /api/w/items/{i}/capture/{file}` | as the portal route (C5: every site user sees captures) |
+| `GET /api/w/updates` | → `{ asAt, since, intro, updates: ReportUpdate[] }`. What changed on the caller's own reports since `since` (when they were last shown updates; the first call sets it to now): replies they can now see from anyone else, and a report marked `resolved` or `in_progress`. Each `ReportUpdate` is `{ item: Item, replies, authors, latest?: { author, body, at }, status?: "resolved" \| "in_progress", at }`; `latest.body` is one line of at most 280 characters. `intro` is true until the first-use explanation has been shown, while the caller has no reports |
+| `POST /api/w/updates/seen` | `{ asAt, intro? }` → `204`. The updates read at `asAt` (and, with `intro: true`, the first-use explanation) were shown; `since` moves forward to `asAt`, never back and never past now |
 
 Item fields a widget never receives: `log`, `via`, `decision` of internal items, `counts.drafts`.
 Only `kind = report` items are returned to the widget.

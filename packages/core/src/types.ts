@@ -208,6 +208,32 @@ export interface Item {
   lastTeamReplyAt?: string;
 }
 
+/** One of a site user's own reports that changed since they were last shown updates (GET /api/w/updates). */
+export interface ReportUpdate {
+  /** The report, as the widget sees it now. */
+  item: Item;
+  /** Replies the person can now see that arrived since, from anyone but themselves. */
+  replies: number;
+  /** How many different people wrote those replies. */
+  authors: number;
+  /** The newest of those replies, its text shortened to 280 characters with whitespace collapsed. */
+  latest?: { author: string; body: string; at: string };
+  /** A status the team gave the report since: resolved, or in progress. */
+  status?: "resolved" | "in_progress";
+  /** When the latest of these changes happened. */
+  at: string;
+}
+
+export interface WidgetUpdates {
+  /** The server's time when it looked: sent back to mark these as shown. */
+  asAt: string;
+  /** When the person was last shown updates (or first checked): the start of these. */
+  since: string;
+  /** The first-use explanation is due: never shown to them, and they have sent no report on this site. */
+  intro: boolean;
+  updates: ReportUpdate[];
+}
+
 export interface Message {
   id: string;
   itemId: string;

@@ -1,6 +1,6 @@
 // The widget routes of docs/api.md §3. Every call carries the widget token; a 401 fetches the token
 // again once and repeats the call. Failures are sorted into what RW-1's states need to say.
-import type { CaptureContext, CaptureFile, Item, Message, PageRef, Anchor, PartRecord } from "@annotatie/core";
+import type { CaptureContext, CaptureFile, Item, Message, PageRef, Anchor, PartRecord, WidgetUpdates } from "@annotatie/core";
 import { Offline, SignInEnded, type TokenSource } from "./token.js";
 
 export type FailureKind = "offline" | "signin" | "invalid" | "conflict" | "notfound" | "limit" | "server";
@@ -158,6 +158,14 @@ export class Api {
   async captureHtml(itemId: string): Promise<string> {
     const res = await this.raw("GET", `/api/w/items/${encodeURIComponent(itemId)}/capture/html`, undefined, "text/html");
     return res.text();
+  }
+  /** What changed on the person's own reports since they were last shown, and whether the first-use dialogue is due. */
+  updates(): Promise<WidgetUpdates> {
+    return this.json("GET", "/api/w/updates");
+  }
+  /** The dialogue was shown and left: `asAt` from updates(); `intro` once the first-use dialogue is done. */
+  updatesSeen(body: { asAt: string; intro?: boolean }): Promise<void> {
+    return this.json("POST", "/api/w/updates/seen", body);
   }
 }
 

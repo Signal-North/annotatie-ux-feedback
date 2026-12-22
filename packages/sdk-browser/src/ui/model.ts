@@ -1,7 +1,7 @@
 // What the widget shows about a report, from the API's Item: RW-1's status tone map, the report type,
 // and the sentences the panels write.
-import type { Item, ItemStatus } from "@annotatie/core";
-import { esc } from "../format.js";
+import type { Item, ItemStatus, ReportUpdate } from "@annotatie/core";
+import { dateTime, esc, plural } from "../format.js";
 import { mi } from "./icons.js";
 
 export type Tone = "open" | "answered" | "progress" | "resolved" | "closed";
@@ -67,6 +67,28 @@ export function listOrder(items: Item[]): Item[] {
 
 export function samePath(item: Item, path: string): boolean {
   return (item.page?.path ?? "") === path;
+}
+
+/** "Updates on your reports": what changed on one report, in one sentence. The status first, then the replies. */
+export function newsLine(u: Pick<ReportUpdate, "replies" | "authors" | "latest" | "status">): string {
+  const lead = u.status === "resolved" ? "Resolved: check it is sorted." : u.status === "in_progress" ? "In progress: a fix is being made." : "";
+  const name = u.latest?.author;
+  let replies = "";
+  if (u.replies === 1) replies = name ? `New reply from ${name}.` : "New reply.";
+  else if (u.replies > 1 && u.authors > 1) replies = name ? `${u.replies} new replies. The latest is from ${name}.` : `${u.replies} new replies.`;
+  else if (u.replies > 1) replies = name ? `${u.replies} new replies from ${name}.` : `${u.replies} new replies.`;
+  return [lead, replies].filter(Boolean).join(" ");
+}
+
+/** Resolved first (it asks something of the person), then new replies, then In progress alone; newest first in each. */
+export function updateOrder(updates: ReportUpdate[]): ReportUpdate[] {
+  const rank = (u: ReportUpdate) => (u.status === "resolved" ? 0 : u.replies > 0 ? 1 : 2);
+  return updates.slice().sort((a, b) => rank(a) - rank(b) || Date.parse(b.at) - Date.parse(a.at));
+}
+
+/** "3 reports have changed since 12 Dec 2026 at 16:02 UTC." */
+export function changedLine(n: number, since: string): string {
+  return `${plural(n, "report")} ${n === 1 ? "has" : "have"} changed since ${dateTime(since)}.`;
 }
 
 export { esc };

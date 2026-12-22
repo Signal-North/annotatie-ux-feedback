@@ -307,3 +307,146 @@ describe("resolved by the team, closed by the reporter", () => {
     expect((await svc.mySites(owner))[0]!.counts!.unanswered).toBe(0);
   });
 });
+
+describe("updates on a person's reports (widget)", () => {
+  // The clock: each step moves it on, so "since" comparisons are exact.
+  async function clocked() {
+    let now = new Date("2026-12-18T09:00:00Z");
+    const s = await setup({ now: () => now });
+    const at = (iso: string) => (now = new Date(iso));
+    const seen = async (asAt: string, intro?: boolean) => s.svc.markUpdatesSeen(s.user, { asAt, ...(intro ? { intro } : {}) });
+    return { ...s, at, seen };
+  }
+
+  it("the first check is the baseline; the first-use explanation is for people with no reports, once", async () => {
+    const { svc, site, user, at } = await clocked();
+    at("2026-12-18T09:01:00Z");
+    expect(await svc.updatesFor(user)).toEqual({ asAt: "2026-12-18T09:01:00.000Z", since: "2026-12-18T09:01:00.000Z", intro: false, updates: [] });
+    const newcomer = widgetUser(site.id, "host-user-9", "Nia Brook");
+    const first = await svc.updatesFor(newcomer);
+    expect(first.intro).toBe(true);
+    await svc.markUpdatesSeen(newcomer, { asAt: first.asAt });
+    expect((await svc.updatesFor(newcomer)).intro).toBe(true);
+    await svc.markUpdatesSeen(newcomer, { asAt: first.asAt, intro: true });
+    expect((await svc.updatesFor(newcomer)).intro).toBe(false);
+  });
+
+  it("a team reply is news once: counted, quoted, and gone after it is shown", async () => {
+    const { svc, owner, site, user, report, at, seen } = await clocked();
+    await svc.updatesFor(user);
+    at("2026-12-18T10:00:00Z");
+    await svc.postMessage(owner, site.id, report.id, { body: `Fixed:\n\n  VAT is now added once. ${"x".repeat(400)}`, visibility: "user" });
+    at("2026-12-18T10:05:00Z");
+    const u = await svc.updatesFor(user);
+    expect(u.since).toBe("2026-12-18T09:00:00.000Z");
+    expect(u.updates).toHaveLength(1);
+    const [one] = u.updates;
+    expect(one!.item.id).toBe(report.id);
+    expect(one!.item.counts.drafts).toBe(0);
+    expect(one!).toMatchObject({ replies: 1, authors: 1, at: "2026-12-18T10:00:00.000Z" });
+    expect(one!.status).toBeUndefined();
+    expect(one!.latest!.author).toBe("Riley Chen");
+    expect(one!.latest!.body.startsWith("Fixed: VAT is now added once. xxx")).toBe(true);
+    expect(one!.latest!.body).toHaveLength(278);
+    await seen(u.asAt);
+    expect((await svc.updatesFor(user)).updates).toEqual([]);
+  });
+
+  it("a draft is news only once approved and released; undo takes it back", async () => {
+    const { svc, owner, site, user, report, at, seen } = await clocked();
+    await svc.updatesFor(user);
+    at("2026-12-18T10:00:00Z");
+    const draft = await svc.postMessage(agentOf(owner), site.id, report.id, { body: "Fixed now", visibility: "user" });
+    expect((await svc.updatesFor(user)).updates).toEqual([]);
+    await svc.approve(owner, site.id, report.id, draft.id);
+    at("2026-12-18T10:00:05Z");
+    const during = await svc.updatesFor(user);
+    expect(during.updates).toEqual([]);
+    await svc.undo(owner, site.id, report.id, draft.id);
+    at("2026-12-18T10:00:30Z");
+    expect((await svc.updatesFor(user)).updates).toEqual([]);
+
+    // Approved again; the person is shown "nothing new" inside the 10 seconds, and still hears of it after.
+    at("2026-12-18T10:01:00Z");
+    await svc.approve(owner, site.id, report.id, draft.id);
+    at("2026-12-18T10:01:04Z");
+    const early = await svc.updatesFor(user);
+    expect(early.updates).toEqual([]);
+    await seen(early.asAt);
+    at("2026-12-18T10:01:20Z");
+    const late = await svc.updatesFor(user);
+    expect(late.since).toBe("2026-12-18T10:01:04.000Z");
+    expect(late.updates.map((x) => [x.replies, x.latest?.at])).toEqual([[1, "2026-12-18T10:01:10.000Z"]]);
+  });
+
+  it("internal notes and the person's own replies are not news; another site user's reply is", async () => {
+    const { svc, owner, site, user, report, at } = await clocked();
+    await svc.updatesFor(user);
+    at("2026-12-18T10:00:00Z");
+    await svc.postMessage(owner, site.id, report.id, { body: "Cause found", visibility: "internal" });
+    await svc.postMessage(user, site.id, report.id, { body: "Still broken" });
+    at("2026-12-18T10:01:00Z");
+    expect((await svc.updatesFor(user)).updates).toEqual([]);
+    await svc.postMessage(widgetUser(site.id, "host-user-2", "Kim Lee"), site.id, report.id, { body: "Same for me" });
+    at("2026-12-18T10:01:30Z");
+    await svc.postMessage(owner, site.id, report.id, { body: "Looking now", visibility: "user" });
+    at("2026-12-18T10:02:00Z");
+    const [one] = (await svc.updatesFor(user)).updates;
+    expect(one).toMatchObject({ replies: 2, authors: 2, latest: { author: "Riley Chen", body: "Looking now" } });
+  });
+
+  it("in progress and resolved are news once; the person's own close is not", async () => {
+    const { svc, owner, site, user, report, at, seen } = await clocked();
+    await svc.updatesFor(user);
+    at("2026-12-18T10:00:00Z");
+    await svc.updateItem(owner, site.id, report.id, { status: "in_progress" });
+    at("2026-12-18T10:01:00Z");
+    let u = await svc.updatesFor(user);
+    expect(u.updates.map((x) => [x.status, x.replies, x.at])).toEqual([["in_progress", 0, "2026-12-18T10:00:00.000Z"]]);
+    await seen(u.asAt);
+    at("2026-12-18T10:02:00Z");
+    await svc.updateItem(owner, site.id, report.id, { status: "in_progress" });
+    expect((await svc.updatesFor(user)).updates).toEqual([]);
+
+    at("2026-12-18T11:00:00Z");
+    await svc.updateItem(owner, site.id, report.id, { status: "resolved" });
+    at("2026-12-18T11:01:00Z");
+    u = await svc.updatesFor(user);
+    expect(u.updates.map((x) => [x.status, x.item.status])).toEqual([["resolved", "resolved"]]);
+    await seen(u.asAt);
+    at("2026-12-18T11:02:00Z");
+    await svc.closeReport(user, report.id);
+    expect((await svc.updatesFor(user)).updates).toEqual([]);
+  });
+
+  it("only the person's own reports, only on their own site", async () => {
+    const { svc, owner, site, user, report, at } = await clocked();
+    const other = widgetUser(site.id, "host-user-2", "Kim Lee");
+    await svc.updatesFor(user);
+    await svc.updatesFor(other);
+    at("2026-12-18T10:00:00Z");
+    await svc.postMessage(owner, site.id, report.id, { body: "Fixed", visibility: "user" });
+    at("2026-12-18T10:01:00Z");
+    expect((await svc.updatesFor(user)).updates).toHaveLength(1);
+    expect((await svc.updatesFor(other)).updates).toEqual([]);
+    const site2 = await svc.createSite(owner, { name: "Second Shop", origins: ["https://two.example.com"] });
+    const sameIdThere = widgetUser(site2.id);
+    expect(await svc.updatesFor(sameIdThere)).toMatchObject({ intro: true, updates: [] });
+  });
+
+  it("seen moves only forward, never past now, and checks what it is given", async () => {
+    const { svc, owner, site, user, report, at, seen } = await clocked();
+    await svc.updatesFor(user);
+    at("2026-12-18T10:00:00Z");
+    await seen("2027-01-01T00:00:00Z");
+    expect((await svc.updatesFor(user)).since).toBe("2026-12-18T10:00:00.000Z");
+    await seen("2026-12-18T09:30:00Z");
+    expect((await svc.updatesFor(user)).since).toBe("2026-12-18T10:00:00.000Z");
+    at("2026-12-18T10:00:01Z");
+    await svc.postMessage(owner, site.id, report.id, { body: "Fixed", visibility: "user" });
+    expect((await svc.updatesFor(user)).updates).toHaveLength(1);
+    expect(await code(svc.markUpdatesSeen(user, {}))).toBe("invalid_request");
+    expect(await code(svc.markUpdatesSeen(user, { asAt: "yesterday" }))).toBe("invalid_request");
+    expect(await code(svc.markUpdatesSeen(user, { asAt: "2026-12-18T10:00:00Z", intro: "yes" }))).toBe("invalid_request");
+  });
+});

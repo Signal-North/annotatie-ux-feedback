@@ -5,6 +5,7 @@
 //   SITE#s / MEMBER#u          membership      USER#u / SITE#s           the same, from the user's side
 //   SITE#s / ITEM#i            item            ITEM#i / MSG#m            message
 //   SITE#s / LOG#e             log event       SITE#s / INVITE#id        invite (listing)
+//   SITE#s / SITEUSER#h        host-site user: when last shown updates, and the first-use explanation
 //   USER#u / META              team user       EMAIL#e / META            email → user
 //   USER#u / PASSKEY#c         passkey         PASSKEY#c / META          credential → user
 //   USER#u / RECOVERY#h        recovery code   INVITE#h / META           invite by token hash

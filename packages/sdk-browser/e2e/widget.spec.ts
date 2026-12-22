@@ -5,10 +5,10 @@ import { expect, test, type Page } from "@playwright/test";
 const API = "http://127.0.0.1:4311";
 
 // The widget's shadow root is closed; Playwright can only see into open ones. For the tests only, the
-// page's attachShadow is told to make it open. The product code is unchanged.
-test.beforeEach(async ({ page, request }) => {
+// page's attachShadow is told to make it open (in every tab of the context). The product code is unchanged.
+test.beforeEach(async ({ context, request }) => {
   await request.post(`${API}/__test/reset`);
-  await page.addInitScript(() => {
+  await context.addInitScript(() => {
     const orig = Element.prototype.attachShadow;
     Element.prototype.attachShadow = function (init: ShadowRootInit) {
       return orig.call(this, { ...init, mode: "open" });
@@ -24,7 +24,7 @@ async function openWidget(page: Page) {
 }
 
 async function state(request: import("@playwright/test").APIRequestContext) {
-  return (await request.get(`${API}/__test/state`)).json() as Promise<{ items: Array<{ id: string; number: number; status: string; capture: { confirmed: boolean; files: Record<string, { size: number }>; context: { method: string; masked?: { fields: number; elements: number } }; part?: { selector: string; label: string; outerHTML?: string } } }>; objects: string[] }>;
+  return (await request.get(`${API}/__test/state`)).json() as Promise<{ items: Array<{ id: string; number: number; status: string; capture: { confirmed: boolean; files: Record<string, { size: number }>; context: { method: string; masked?: { fields: number; elements: number } }; part?: { selector: string; label: string; outerHTML?: string } } }>; objects: string[]; users: Record<string, { toldAt: string; introAt: string | null }> }>;
 }
 
 test("report a part with its capture, see the pin, open the thread and reply", async ({ page, request }) => {
@@ -234,6 +234,164 @@ test("without a token from the host, nothing is drawn", async ({ page, context }
   await page.waitForTimeout(1000);
   await expect(page.locator('[data-rw="annotatie"]')).toHaveCount(0);
   await expect(page.getByRole("button", { name: /^Report/ })).toHaveCount(0);
+});
+
+// ---------------------------------------------------------------- once a session: first use, and updates
+
+const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+const ELLIS = { kind: "user", id: "u-ellis", name: "Ellis Varnholt" };
+const REGISTER = { url: "http://127.0.0.1:4310/", path: "/", title: "Officials register – Fixture" };
+const seedItem = (n: number, title: string, status: string, createdAt: string, extra: Record<string, unknown> = {}) => ({
+  id: `itm_${n}`, siteId: "site_fixture", number: n, kind: "report", title, status, page: REGISTER, reporter: ELLIS,
+  labels: [], links: [], counts: { messages: 1, drafts: 0 }, createdAt, updatedAt: createdAt, ...extra,
+});
+const seedMsg = (n: number, author: object, body: string, at: string) => ({
+  id: `msg_${n}_${at}`, itemId: `itm_${n}`, siteId: "site_fixture", author, body, visibility: "user", state: "published", createdAt: at, publishedAt: at, releaseAt: at,
+});
+
+/** Two of Ellis's reports changed since they were last shown updates, an hour ago. */
+async function seedUpdates(request: import("@playwright/test").APIRequestContext) {
+  await request.post(`${API}/__test/seed`, {
+    data: {
+      items: [
+        seedItem(4, "Bug: Saved views opened an empty menu", "answered", ago(300)),
+        seedItem(5, "Bug: Export this list opened nothing", "resolved", ago(240), { resolvedAt: ago(10) }),
+      ],
+      messages: [
+        seedMsg(4, ELLIS, "Saved views opened an empty menu.", ago(300)),
+        seedMsg(4, { kind: "team", id: "t-sam", name: "Sam Okafor" }, "We have found the cause.", ago(30)),
+        seedMsg(4, { kind: "team", id: "t-lav", name: "Lavanya Kodandaram" }, "Does it happen with every saved view?", ago(20)),
+        seedMsg(5, ELLIS, "Export this list opened nothing.", ago(240)),
+      ],
+    },
+  });
+  await request.post(`${API}/__test/user`, { data: { sub: "u-ellis", toldAt: ago(60) } });
+}
+
+/** Counts the widget's checks for updates on a page, so a spec can tell "not asked" from "asked, nothing new". */
+function countChecks(page: Page) {
+  const seen = { n: 0 };
+  page.on("request", (r) => {
+    if (r.method() === "GET" && r.url().endsWith("/api/w/updates")) seen.n++;
+  });
+  return seen;
+}
+
+test("first use: the explanation shows once, and Start a report turns report mode on", async ({ page, context, request }) => {
+  await request.post(`${API}/__test/user`, { data: { sub: "u-ellis", introAt: null } });
+  const checks = countChecks(page);
+  await page.goto("/");
+  const intro = page.getByRole("dialog", { name: "Report a problem, idea or question" });
+  await expect(intro).toBeVisible();
+  await expect(intro.getByRole("heading", { name: "Report a problem, idea or question" })).toBeFocused();
+  await expect(intro.getByText("Choose Bug, Feature or Question, say what you expected and what you saw, and press Send report.")).toBeVisible();
+  await expect(intro.getByText(/Password fields and the fields this site marks as private are left blank, and you can check what is sent first\.$/)).toBeVisible();
+  await expect(intro.getByText("Others who can report on this site can see your reports and the replies.")).toBeVisible();
+
+  await intro.getByRole("button", { name: "Start a report" }).click();
+  await expect(intro).toBeHidden();
+  const report = page.getByRole("button", { name: /^Report, / });
+  await expect(report).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("region", { name: "Report mode" })).toBeVisible();
+  await expect.poll(async () => (await state(request)).users["u-ellis"]?.introAt).toBeTruthy();
+
+  // The same tab does not ask again; a new session asks, and is not shown it again.
+  await page.reload();
+  await expect(report).toBeVisible();
+  await page.waitForTimeout(500);
+  expect(checks.n).toBe(1);
+  await expect(intro).toBeHidden();
+  const other = await context.newPage();
+  const asked = other.waitForResponse((r) => r.url().endsWith("/api/w/updates"));
+  await other.goto("/");
+  await asked;
+  await other.waitForTimeout(300);
+  await expect(other.getByRole("dialog")).toHaveCount(0);
+});
+
+test("updates: shown on the first page of a session, a report opened from them, and not shown again", async ({ page, context, request }) => {
+  await seedUpdates(request);
+  const checks = countChecks(page);
+  await page.goto("/");
+  const updates = page.getByRole("dialog", { name: "Updates on your reports" });
+  await expect(updates).toBeVisible();
+  await expect(updates.getByRole("heading", { name: "Updates on your reports" })).toBeFocused();
+  await expect(updates.getByText(/^2 reports have changed since \d+ \w{3} \d{4} at \d\d:\d\d UTC\.$/)).toBeVisible();
+  // Resolved first: it asks something of the person.
+  const rows = updates.getByRole("button", { name: /^Report \d+,/ });
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toHaveAccessibleName("Report 5, Resolved: check it is sorted.");
+  await expect(rows.nth(1)).toHaveAccessibleName("Report 4, 2 new replies. The latest is from Lavanya Kodandaram.");
+  await expect(rows.nth(1)).toContainText("Does it happen with every saved view?");
+
+  // A row opens the thread: what arrived since is marked New; the back link returns to the row.
+  await rows.nth(1).click();
+  const thread = page.getByRole("dialog", { name: "Report 4" });
+  await expect(thread.getByText("Does it happen with every saved view?")).toBeVisible();
+  await expect(thread.locator(".msg .tag", { hasText: "New" })).toHaveCount(2);
+  await thread.getByRole("button", { name: "All updates" }).click();
+  await expect(updates).toBeVisible();
+  await expect(rows.nth(1)).toBeFocused();
+  await expect(rows.nth(1)).toContainText("· Opened");
+
+  // Leaving marks them shown.
+  await page.keyboard.press("Escape");
+  await expect(updates).toBeHidden();
+  await expect(page.getByRole("button", { name: /^Report, / })).toBeFocused();
+  await expect.poll(async () => Date.parse((await state(request)).users["u-ellis"]!.toldAt)).toBeGreaterThan(Date.parse(ago(5)));
+
+  // The next page of the session does not ask; a new session asks and finds nothing new...
+  await page.goto("/settings");
+  await expect(page.getByRole("button", { name: /^Report, / })).toBeVisible();
+  await page.waitForTimeout(500);
+  expect(checks.n).toBe(1);
+  await expect(updates).toBeHidden();
+  const next = await context.newPage();
+  const asked = next.waitForResponse((r) => r.url().endsWith("/api/w/updates"));
+  await next.goto("/");
+  await asked;
+  await next.waitForTimeout(300);
+  await expect(next.getByRole("dialog")).toHaveCount(0);
+
+  // ...until the team replies again.
+  await request.post(`${API}/__test/team-reply`, { data: { itemId: "itm_4", body: "It is fixed now." } });
+  const later = await context.newPage();
+  await later.goto("/");
+  const again = later.getByRole("dialog", { name: "Updates on your reports" });
+  await expect(again).toBeVisible();
+  await expect(again.getByRole("button", { name: /^Report \d+,/ })).toHaveCount(1);
+  await expect(again.getByRole("button", { name: "Report 4, New reply from Sam Okafor." })).toBeVisible();
+
+  // All my reports: the reports that were in the updates are tagged.
+  await again.getByRole("button", { name: "All my reports" }).click();
+  const list = later.getByRole("dialog", { name: "Reports" });
+  await expect(list.getByRole("tab", { name: /My reports/ })).toHaveAttribute("aria-selected", "true");
+  await expect(list.getByRole("button", { name: /^Report 4/ })).toContainText("Updated");
+  await expect(list.getByRole("button", { name: /^Report 5/ })).not.toContainText("Updated");
+});
+
+test("updates wait while the person is typing on the page, and show on the next page", async ({ page, request }) => {
+  await seedUpdates(request);
+  // The check answers late, after the person has started typing.
+  await page.route("**/api/w/updates", async (route) => {
+    await new Promise((r) => setTimeout(r, 1500));
+    await route.continue();
+  });
+  const answered = page.waitForResponse((r) => r.url().endsWith("/api/w/updates"));
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: /^Report, / })).toBeVisible();
+  await page.locator("#email").click();
+  await page.keyboard.type("x");
+  await answered;
+  await page.waitForTimeout(300);
+  const updates = page.getByRole("dialog", { name: "Updates on your reports" });
+  await expect(updates).toBeHidden();
+  await expect(page.locator("#email")).toBeFocused();
+  await expect(page.locator("#email")).toHaveValue("ellis@example.testx");
+
+  await page.unroute("**/api/w/updates");
+  await page.goto("/settings");
+  await expect(updates).toBeVisible();
 });
 
 test("the team resolves a report; the person who sent it closes it", async ({ page, request }) => {

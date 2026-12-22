@@ -189,6 +189,27 @@ describe("portal and widget over HTTP", () => {
     expect(r.body.error).toBe("invalid_request");
   });
 
+  it("updates: a widget token from an allowed origin reads them and marks them seen; nothing else does", async () => {
+    const tok = await portal();
+    const site = (await call("POST", "/api/sites", { token: tok, body: { name: "Updates Shop", origins: [SHOP] } })).body;
+    const wt = await widgetTok(site.id, "host-u");
+    const first = await call("GET", "/api/w/updates", { token: wt, origin: SHOP });
+    expect(first.status).toBe(200);
+    expect(first.body).toMatchObject({ intro: true, updates: [] });
+    expect(Date.parse(first.body.since)).toBeLessThanOrEqual(Date.parse(first.body.asAt));
+    const seen = await call("POST", "/api/w/updates/seen", { token: wt, origin: SHOP, body: { asAt: first.body.asAt, intro: true } });
+    expect(seen.status).toBe(204);
+    expect(seen.headers["access-control-allow-origin"]).toBe(SHOP);
+    expect((await call("GET", "/api/w/updates", { token: wt, origin: SHOP })).body.intro).toBe(false);
+    expect((await call("POST", "/api/w/updates/seen", { token: wt, origin: SHOP, body: { asAt: "soon" } })).status).toBe(400);
+
+    expect((await call("GET", "/api/w/updates", { token: tok })).status).toBe(403);
+    expect((await call("POST", "/api/w/updates/seen", { token: tok, body: { asAt: first.body.asAt } })).status).toBe(403);
+    expect((await call("GET", "/api/w/updates", { token: wt, origin: "https://evil.example" })).status).toBe(403);
+    expect((await call("POST", "/api/w/updates/seen", { token: wt, origin: "https://evil.example", body: { asAt: first.body.asAt } })).status).toBe(403);
+    expect((await call("GET", "/api/w/updates", { origin: SHOP })).status).toBe(401);
+  });
+
   it("preflight answers CORS for the widget only", async () => {
     const r = await call("OPTIONS", "/api/w/items", { origin: SHOP });
     expect(r.status).toBe(204);
