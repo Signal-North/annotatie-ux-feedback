@@ -122,8 +122,8 @@ export class Service {
     return { site, role };
   }
 
-  private async siteRec(siteId: string): Promise<Site | undefined> {
-    const r = await this.db.get<SiteRec & Rec>(`SITE#${siteId}`, "META");
+  private async siteRec(siteId: string, consistent = false): Promise<Site | undefined> {
+    const r = await this.db.get<SiteRec & Rec>(`SITE#${siteId}`, "META", consistent);
     if (!r) return undefined;
     const { nextNumber: _n, ...site } = strip<SiteRec>(r)!;
     return site;
@@ -213,14 +213,14 @@ export class Service {
 
   // ------------------------------------------------------------------ sites
 
-  async mySites(p: PersonPrincipal | AgentPrincipal, withCounts = true): Promise<Site[]> {
-    if (p.kind === "agent" && !p.scopes.has("read")) throw new HttpError(403, "insufficient_scope", "This token lacks the read scope.");
+  async mySites(p: PersonPrincipal | AgentPrincipal, withCounts = true, scope: AgentScope = "read"): Promise<Site[]> {
+    if (p.kind === "agent" && !p.scopes.has(scope)) throw new HttpError(403, "insufficient_scope", `This token lacks the ${scope} scope.`);
     const links = await this.db.query<Rec & { role: Role }>(`USER#${p.userId}`, { prefix: "SITE#", consistent: true });
     const out: Site[] = [];
     for (const l of links) {
       const siteId = l.sk.slice(5);
       if (p.kind === "agent" && p.sites && !p.sites.includes(siteId)) continue;
-      const site = await this.siteRec(siteId);
+      const site = await this.siteRec(siteId, true);
       if (!site) continue;
       site.role = l.role;
       if (withCounts) site.counts = await this.siteCounts(siteId);
@@ -1126,9 +1126,13 @@ export class Service {
     return teamItem(strip<ItemRec>(r)!);
   }
 
-  /** Decisions across the principal's sites (questions = decisions with an asker). */
-  async decisions(p: PersonPrincipal | AgentPrincipal, filter: { site?: string; status?: string; asker?: string; questionsOnly?: boolean } = {}) {
-    const sites = await this.mySites(p, false);
+  /** Decisions across the principal's sites (questions = decisions with an asker). `scope`: the right an agent needs. */
+  async decisions(
+    p: PersonPrincipal | AgentPrincipal,
+    filter: { site?: string; status?: string; asker?: string; questionsOnly?: boolean } = {},
+    scope: AgentScope = "read",
+  ) {
+    const sites = await this.mySites(p, false, scope);
     const out: Array<{ site: Pick<Site, "id" | "name">; item: Item }> = [];
     for (const s of sites) {
       if (filter.site && s.id !== filter.site) continue;

@@ -27,7 +27,7 @@ Ids, numbers and one-word outcomes only — never users' words or page content.
 ## One tick
 
 1. **Collect.** `get_changes` from the ledger's cursor. On the first run (no ledger), use `list_items` with
-   `kind: "report"` and `status: "open"` for each covered site instead, then take a cursor from `get_changes`.
+   `kind: "report"` and `status: "open,waiting_on_us"` for each covered site instead, then take a cursor from `get_changes`.
    Do the same once for any site that joins later (a connection to "all my sites" gains them by itself): the
    cursor is one for all sites, so it skips what happened there before.
    Keep the events on covered sites that are work:

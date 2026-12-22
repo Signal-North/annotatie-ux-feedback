@@ -67,4 +67,47 @@ describe("the widget module", () => {
     expect(none).toBeNull();
     expect(document.querySelectorAll('[data-rw="annotatie"]').length).toBe(0);
   });
+
+  it("the next person's start does not wait for one that is stuck", async () => {
+    vi.stubGlobal("fetch", async () => new Response("{}", { status: 500 }));
+    let answer!: (t: { access_token: string; expires_in: number }) => void;
+    const stuck = start({ siteId: "site_1", getToken: () => new Promise((r) => (answer = r)) });
+    const next = await start({ siteId: "site_1", getToken: async () => ({ access_token: "second", expires_in: 300 }) });
+    expect(document.querySelectorAll('[data-rw="annotatie"]').length).toBe(1);
+    answer({ access_token: "first", expires_in: 300 });
+    expect(await stuck).toBeNull();
+    expect(document.querySelectorAll('[data-rw="annotatie"]').length).toBe(1);
+    next!.stop();
+  });
+
+  it("a start that fails leaves nothing behind, and the next one works", async () => {
+    vi.stubGlobal("fetch", async () => new Response("{}", { status: 500 }));
+    const getToken = vi.fn(async () => ({ access_token: "t", expires_in: 300 }));
+    const refuse = vi.spyOn(document.documentElement, "appendChild").mockImplementationOnce(() => {
+      throw new Error("refused");
+    });
+    await expect(start({ siteId: "site_1", getToken })).rejects.toThrow("refused");
+    refuse.mockRestore();
+    const widget = await start({ siteId: "site_1", getToken });
+    expect(getToken).toHaveBeenCalledTimes(2);
+    expect(document.querySelectorAll('[data-rw="annotatie"]').length).toBe(1);
+    widget!.stop();
+  });
+
+  it("a handle stops its own widget only, however often it is called", async () => {
+    vi.stubGlobal("fetch", async () => new Response("{}", { status: 500 }));
+    const options = { siteId: "site_1", getToken: async () => ({ access_token: "t", expires_in: 300 }) };
+    const old = await start(options);
+    const same = await start(options);
+    old!.stop();
+    const next = await start(options);
+    // What an open dialogue of the new widget puts on the page.
+    document.body.setAttribute("data-rw-inert", "");
+    old!.stop();
+    same!.stop();
+    expect(document.querySelectorAll('[data-rw="annotatie"]').length).toBe(1);
+    expect(document.body.hasAttribute("data-rw-inert")).toBe(true);
+    next!.stop();
+    expect(document.body.hasAttribute("data-rw-inert")).toBe(false);
+  });
 });

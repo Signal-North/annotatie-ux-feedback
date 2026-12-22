@@ -453,10 +453,10 @@ describe("membership", () => {
     const { svc, other } = await withMember();
     const reads: unknown[] = [];
     beforeSend(svc, (c) => {
-      if (c.constructor.name === "QueryCommand") reads.push((c.input as { ConsistentRead?: boolean }).ConsistentRead);
+      if (/^(Query|Get)Command$/.test(c.constructor.name)) reads.push((c.input as { ConsistentRead?: boolean }).ConsistentRead);
     });
     await svc.mySites(other, false);
-    expect(reads).toEqual([true]);
+    expect(reads).toEqual([true, true]); // the memberships, then the site itself
   });
 
   it("a token without the read right gets no list, change or decision from any site", async () => {

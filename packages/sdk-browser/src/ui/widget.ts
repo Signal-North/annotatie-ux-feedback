@@ -1286,6 +1286,11 @@ export class Widget {
 
   private replySending = false;
 
+  /** The person closed the report or replied to it: its row in the updates no longer asks them to check it. */
+  private checked(id: string): void {
+    for (const u of this.news?.data.updates ?? []) if (u.item.id === id && u.status === "resolved") u.status = undefined;
+  }
+
   private async confirmClose(): Promise<void> {
     const st = this.panel;
     if (!st || st.kind !== "thread" || !st.item || st.closing === "sending") return;
@@ -1295,6 +1300,7 @@ export class Widget {
     this.say("Closing the report.");
     try {
       await this.api.closeReport(st.id);
+      this.checked(st.id);
       st.closing = "closed";
       await this.loadThread(st, true);
       this.renderOverlay();
@@ -1343,6 +1349,7 @@ export class Widget {
     this.say("Sending your reply.");
     try {
       await this.api.reply(st.id, st.reply);
+      this.checked(st.id);
       this.replySending = false;
       st.reply = "";
       st.replyFailures = 0;

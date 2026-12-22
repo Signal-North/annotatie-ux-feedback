@@ -323,4 +323,12 @@ describe("questions", () => {
     expect(w.status).toBe("withdrawn");
     expect(data(await call(fullPat, "list_questions", { status: "waiting" }))).toEqual([]);
   });
+
+  it("a token that may only decide withdraws its question, and lists none", async () => {
+    const pat = (await svc.createToken(owner, { name: "Asker", sites: [siteId], scopes: ["decide"] })).token;
+    const asked = data(await call(pat, "ask_reviewer", { site: siteId, question: "Ship tomorrow?", context: "All green.", blocking: false, asker: { name: "lead" } }));
+    expect((await call(pat, "list_questions")).isError).toBe(true);
+    expect(data(await call(pat, "withdraw_question", { question_id: asked.question_id })).status).toBe("withdrawn");
+    expect((await call(readPat, "withdraw_question", { question_id: asked.question_id })).isError).toBe(true);
+  });
 });

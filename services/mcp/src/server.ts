@@ -135,8 +135,8 @@ export function createMcpServer(p: AgentPrincipal, { svc, captures, baseUrl }: M
   }
 
   /** A question by "Q-12" (with or without a site) or by item id. */
-  async function resolveQuestion(questionId: string, site?: string) {
-    const all = await svc.decisions(p, { questionsOnly: true, site });
+  async function resolveQuestion(questionId: string, site?: string, scope: "read" | "decide" = "read") {
+    const all = await svc.decisions(p, { questionsOnly: true, site }, scope);
     const m = /^Q-?(\d+)$/i.exec(questionId.trim());
     const hits = all.filter((d) => (m ? d.item.number === Number(m[1]) : d.item.id === questionId));
     if (!hits.length) throw new HttpError(404, "not_found", `No question ${questionId}.`);
@@ -537,7 +537,7 @@ export function createMcpServer(p: AgentPrincipal, { svc, captures, baseUrl }: M
       inputSchema: { question_id: z.string(), reason: z.string().max(1000).optional(), site: z.string().optional() },
     },
     run(async (a) => {
-      const q = await resolveQuestion(a.question_id, a.site);
+      const q = await resolveQuestion(a.question_id, a.site, "decide");
       const it = await svc.withdrawQuestion(p, q.site.id, q.item.id, a.reason);
       return json(questionView({ site: q.site, item: it }));
     }),

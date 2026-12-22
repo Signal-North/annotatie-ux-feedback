@@ -40,9 +40,9 @@ export interface Annotatie {
   stop(): void;
 }
 
-let running: Widget | null = null;
+let running: Annotatie | null = null;
 /** The start under way. */
-let starting: Promise<Annotatie | null> | null = null;
+let starting: Annotatie | null = null;
 
 function ready(doc: Document): Promise<void> {
   if (doc.readyState !== "loading") return Promise.resolve();
@@ -51,57 +51,56 @@ function ready(doc: Document): Promise<void> {
 
 /**
  * Starts the widget. Resolves null (and draws nothing) when the host does not give a token. Called again while
- * a start is under way, the later call counts: it may be for another person, so the earlier widget is stopped.
+ * a start is under way, the later call counts: it may be for another person, so the earlier one is stopped at
+ * once and resolves null.
  */
-export function start(options: StartOptions): Promise<Annotatie | null> {
-  const before = starting;
-  const mine = before
-    ? before.then((w) => w?.stop(), () => undefined).then(() => startOnce(options))
-    : startOnce(options);
-  starting = mine;
-  const settled = () => {
-    if (starting === mine) starting = null;
-  };
-  mine.then(settled, settled);
-  return mine;
-}
-
-async function startOnce(options: StartOptions): Promise<Annotatie | null> {
-  if (running) return { stop: () => stopRunning() };
+export async function start(options: StartOptions): Promise<Annotatie | null> {
+  if (running) return running;
   if (!options?.siteId) return null;
   const base = (options.base ?? DEFAULT_BASE).replace(/\/+$/, "");
   const tokens = new TokenSource({
     url: options.tokenUrl ?? "/annotatie/token",
     ...(options.getToken ? { getToken: options.getToken } : {}),
   });
+  let widget: Widget | null = null;
+  let stopped = false;
+  const handle: Annotatie = {
+    // Once only: a second call must not undo what a later widget has done to the page.
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      tokens.stop();
+      widget?.stop();
+      if (running === handle) running = null;
+      if (starting === handle) starting = null;
+    },
+  };
+  starting?.stop();
+  starting = handle;
   try {
     await tokens.get();
   } catch {
-    tokens.stop();
+    handle.stop();
     return null; // no permission, no sign-in, or no host endpoint: nothing is rendered
   }
   await ready(document);
-  const widget = new Widget({
+  if (stopped) return null;
+  widget = new Widget({
     api: new Api(base, tokens),
     theme: options.theme ?? "neutral",
     ...(options.buildId ? { buildId: options.buildId } : {}),
     ...(options.signInUrl ? { signInUrl: options.signInUrl } : {}),
     ...(options.route ? { route: options.route } : {}),
   });
-  running = widget;
-  const stopAll = () => {
-    tokens.stop();
-    widget.stop();
-    if (running === widget) running = null;
-  };
-  stopFn = stopAll;
-  await widget.start();
-  return { stop: stopAll };
-}
-
-let stopFn: (() => void) | null = null;
-function stopRunning(): void {
-  stopFn?.();
+  try {
+    await widget.start();
+  } catch (e) {
+    handle.stop();
+    throw e;
+  }
+  if (stopped) return null;
+  starting = null;
+  return (running = handle);
 }
 
 /** Reads the options from the script tag that loaded this file. */

@@ -426,6 +426,21 @@ test("updates: a report closed from them no longer asks to be checked", async ({
   await expect(row).not.toContainText("check it is sorted");
 });
 
+test("updates: a report closed from them no longer asks to be checked, even if it cannot be read again", async ({ page, request }) => {
+  await seedUpdates(request);
+  await page.goto("/");
+  const updates = page.getByRole("dialog", { name: "Updates on your reports" });
+  await updates.getByRole("button", { name: "Report 5, Resolved: check it is sorted." }).click();
+  const thread = page.getByRole("dialog", { name: "Report 5" });
+  const close = thread.getByRole("button", { name: "It’s sorted: close the report" });
+  await expect(close).toBeVisible();
+  await page.route("**/api/w/items/itm_5", (r) => r.abort());
+  await close.click();
+  await expect(close).toHaveCount(0);
+  await thread.getByRole("button", { name: "All updates" }).click();
+  await expect(updates.getByRole("button", { name: "Report 5", exact: true })).toBeVisible();
+});
+
 test("updates: shown on the first page of a session, a report opened from them, and not shown again", async ({ page, context, request }) => {
   await seedUpdates(request);
   const checks = countChecks(page);

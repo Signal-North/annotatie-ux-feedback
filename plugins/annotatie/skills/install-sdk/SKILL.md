@@ -112,8 +112,8 @@ separate). Use the kit's `static_site` in place of the script tag:
 
   ```js
   const { start } = await import("<annotatie_base>/sdk/v1/annotatie-widget.mjs");
-  const widget = await start({ siteId, getToken }); // null, and nothing drawn, when they may not report
-  // on sign out: widget?.stop();
+  const widget = start({ siteId, getToken }); // resolves null, and nothing is drawn, when they may not report
+  // on sign out, even if it is still starting: widget.then((w) => w?.stop());
   ```
 
   `getToken` calls the token route with the person's session and returns its `{ access_token, expires_in }`,
