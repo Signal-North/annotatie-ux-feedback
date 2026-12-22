@@ -2,7 +2,7 @@
   "mcpServers": {
     "annotatie": {
       "type": "http",
-      "url": "https://annotatie.consulteasy.co.uk/mcp"
+      "url": "https://feedback.signalnorth.co.uk/mcp"
     }
   }
 }
