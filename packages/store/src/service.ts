@@ -224,8 +224,8 @@ export class Service {
     return out.sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  private async siteItems(siteId: string): Promise<ItemRec[]> {
-    const rows = await this.db.query<ItemRec & Rec>(`SITE#${siteId}`, { prefix: "ITEM#" });
+  private async siteItems(siteId: string, consistent = false): Promise<ItemRec[]> {
+    const rows = await this.db.query<ItemRec & Rec>(`SITE#${siteId}`, { prefix: "ITEM#", consistent });
     return rows.map((r) => strip<ItemRec>(r)!);
   }
 
@@ -723,8 +723,8 @@ export class Service {
     if (body.status !== undefined) {
       if (!ITEM_STATUSES.includes(body.status as ItemStatus)) throw new HttpError(400, "invalid_request", `status must be one of ${ITEM_STATUSES.join(", ")}.`);
       set.status = body.status;
-      if (body.status === "resolved") set.resolvedAt = this.now().toISOString();
       // For the widget's "Updates on your reports": when it moved, so the person is told once.
+      if (body.status === "resolved" && item.status !== "resolved") set.resolvedAt = this.now().toISOString();
       if (body.status === "in_progress" && item.status !== "in_progress") set.inProgressAt = this.now().toISOString();
       if (body.status === "closed") {
         set.closedAt = this.now().toISOString();
@@ -791,7 +791,9 @@ export class Service {
     const rec = await this.siteUser(p);
     const now = this.now();
     const told = rec.toldAt;
-    const mine = (await this.siteItems(p.siteId)).filter((i) => i.kind === "report" && i.reporter?.kind === "user" && i.reporter.id === p.userId) as Array<
+    const isNews = (t: number) => t > Date.parse(told) && t <= now.getTime();
+    // Strongly consistent reads, here and for the messages: `told` moves past what a stale one missed.
+    const mine = (await this.siteItems(p.siteId, true)).filter((i) => i.kind === "report" && i.reporter?.kind === "user" && i.reporter.id === p.userId) as Array<
       ItemRec & { resolvedAt?: string; inProgressAt?: string }
     >;
     const updates: ReportUpdate[] = [];
@@ -800,15 +802,16 @@ export class Service {
       const maybe =
         (!!i.lastTeamReplyAt && Date.parse(i.lastTeamReplyAt) + UNDO_WINDOW_MS > Date.parse(told)) || (!!i.lastUserMessageAt && i.lastUserMessageAt > told);
       const replies = maybe
-        ? (await this.db.query<Message & Rec>(`ITEM#${i.id}`, { prefix: "MSG#" }))
+        ? (await this.db.query<Message & Rec>(`ITEM#${i.id}`, { prefix: "MSG#", consistent: true }))
             .map((r) => strip<Message>(r)!)
             .filter((m) => visibleToUsers(m, now) && m.releaseAt! > told && !(m.author.kind === "user" && m.author.id === p.userId))
             .sort((a, b) => a.releaseAt!.localeCompare(b.releaseAt!) || a.id.localeCompare(b.id))
         : [];
+      // A resolution may come with an approved reply, so it too is news only once that can't be undone.
       const status =
-        i.status === "resolved" && !!i.resolvedAt && i.resolvedAt > told
+        i.status === "resolved" && !!i.resolvedAt && isNews(Date.parse(i.resolvedAt) + UNDO_WINDOW_MS)
           ? "resolved"
-          : i.status === "in_progress" && !!i.inProgressAt && i.inProgressAt > told
+          : i.status === "in_progress" && !!i.inProgressAt && isNews(Date.parse(i.inProgressAt))
             ? "in_progress"
             : undefined;
       if (!replies.length && !status) continue;
@@ -830,19 +833,28 @@ export class Service {
   /**
    * The person was shown the updates read at `asAt` (and, with `intro`, the first-use explanation). Only
    * moves forward, and never past now, so news that arrived while the dialogue was open is kept for next time.
+   * `user` is who the dialogue was for: when the sign-in has changed since, nothing is marked.
    */
-  async markUpdatesSeen(p: WidgetPrincipal, body: { asAt?: unknown; intro?: unknown }): Promise<void> {
+  async markUpdatesSeen(p: WidgetPrincipal, body: { asAt?: unknown; intro?: unknown; user?: unknown }): Promise<void> {
     await this.access(p, p.siteId, "viewer");
     const asAt = typeof body.asAt === "string" ? Date.parse(body.asAt) : Number.NaN;
     if (Number.isNaN(asAt)) throw new HttpError(400, "invalid_request", "asAt must be the asAt time from the updates.");
     if (body.intro !== undefined && typeof body.intro !== "boolean") throw new HttpError(400, "invalid_request", "intro must be true or false.");
+    if (body.user !== undefined && typeof body.user !== "string") throw new HttpError(400, "invalid_request", "user must be a person's id.");
+    if (body.user !== undefined && body.user !== p.userId) return;
     const rec = await this.siteUser(p);
     const now = this.now();
     const told = new Date(Math.min(asAt, now.getTime())).toISOString();
-    const set: Record<string, unknown> = {};
-    if (told > rec.toldAt) set.toldAt = told;
-    if (body.intro === true && !rec.introAt) set.introAt = now.toISOString();
-    if (Object.keys(set).length) await this.db.update(`SITE#${p.siteId}`, `SITEUSER#${p.userId}`, set);
+    const pk = `SITE#${p.siteId}`;
+    const sk = `SITEUSER#${p.userId}`;
+    if (body.intro === true && !rec.introAt) await this.db.update(pk, sk, { introAt: now.toISOString() });
+    if (told <= rec.toldAt) return;
+    try {
+      await this.db.update(pk, sk, { toldAt: told }, { condition: "#t < :told", names: { "#t": "toldAt" }, values: { ":told": told } });
+    } catch (e) {
+      // Another tab has already moved it as far or further.
+      if (!isConditionFailure(e)) throw e;
+    }
   }
 
   // ------------------------------------------------------------------ messages and the gate

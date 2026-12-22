@@ -163,8 +163,8 @@ export class Api {
   updates(): Promise<WidgetUpdates> {
     return this.json("GET", "/api/w/updates");
   }
-  /** The dialogue was shown and left: `asAt` from updates(); `intro` once the first-use dialogue is done. */
-  updatesSeen(body: { asAt: string; intro?: boolean }): Promise<void> {
+  /** The dialogue was shown and left: `asAt` from updates(); `intro` once the first-use dialogue is done; `user` is who it was for. */
+  updatesSeen(body: { asAt: string; intro?: boolean; user?: string }): Promise<void> {
     return this.json("POST", "/api/w/updates/seen", body);
   }
 }
