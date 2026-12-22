@@ -60,12 +60,13 @@ app.get("/annotatie/token", async (req, res) => {
   const user = req.user;                       // your signed-in user
   if (!user /* or not allowed to report */) return res.status(403).json({ error: "forbidden" });
   const assertion = signAssertion({
+    base: "${base}",
     siteId: process.env.ANNOTATIE_SITE_ID,
     kid: process.env.ANNOTATIE_SITE_KID,
     privateKey: Buffer.from(process.env.ANNOTATIE_SITE_KEY, "base64").toString(),
     user: { id: String(user.id), name: user.name, email: user.email },
   });
-  const t = await exchange({ assertion });
+  const t = await exchange({ base: "${base}", assertion });
   res.json({ access_token: t.access_token, expires_in: t.expires_in });
 });`;
 

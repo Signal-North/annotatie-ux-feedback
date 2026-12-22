@@ -251,6 +251,22 @@ test("the Send report button stays inside the window when the screenshot arrives
   expect(send.x + send.width).toBeLessThanOrEqual(1280);
 });
 
+test("the Send report button stays inside the window when the chosen part has moved far below it", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop-1280", "on a phone the card is a bottom sheet");
+  const report = await openWidget(page);
+  await report.click();
+  // Chosen and moved in one go, so the screenshot always arrives after the move and places the card again.
+  await page.locator("#export").evaluate((el: HTMLElement) => {
+    el.click();
+    el.style.cssText = "position:relative;top:3000px";
+  });
+  const panel = page.getByRole("dialog", { name: "New report" });
+  await expect(panel.getByText(/^A screenshot and a copy of this page, [\d.]+ (KB|MB)$/)).toBeVisible({ timeout: 30_000 });
+  const send = (await panel.getByRole("button", { name: "Send report" }).boundingBox())!;
+  expect(send.y).toBeGreaterThanOrEqual(0);
+  expect(send.y + send.height).toBeLessThanOrEqual(800);
+});
+
 // ---------------------------------------------------------------- the module, on a static page with a bearer sign-in
 
 type StaticPage = { signIn(session: string): Promise<boolean>; signOut(): void };
@@ -285,6 +301,32 @@ test("the module: a static page with a bearer sign-in sends a report, and stop t
   await expect(host).toHaveCount(1);
   await sendReport(page, "It opens nothing for me either.");
   expect((await state(request)).items.map((i) => i.reporter.name)).toEqual(["Ellis Varnholt", "Mika Tarrowby"]);
+});
+
+test("signing out while a report is being sent leaves the page working, with no widget", async ({ page }) => {
+  await page.goto("/static");
+  expect(await signIn(page, "session-ellis")).toBe(true);
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  await page.route("**/api/w/items", async (route) => {
+    if (route.request().method() === "POST") await held;
+    await route.continue();
+  });
+  await page.getByRole("button", { name: /^Report, / }).click();
+  await page.locator("#export").click();
+  const panel = page.getByRole("dialog", { name: "New report" });
+  await panel.getByLabel("Comment").fill("Export this list opened nothing.");
+  const isSend = (r: import("@playwright/test").Request) => r.method() === "POST" && r.url().endsWith("/api/w/items");
+  const asked = page.waitForRequest(isSend);
+  const answered = page.waitForResponse((r) => isSend(r.request()));
+  await panel.getByRole("button", { name: "Send report" }).click();
+  await asked;
+  await page.evaluate(() => (window as unknown as StaticPage).signOut());
+  release();
+  await (await answered).finished();
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => document.body.inert)).toBe(false);
+  await expect(page.locator('[data-rw="annotatie"]')).toHaveCount(0);
 });
 
 test("the module draws nothing when getToken returns null or throws", async ({ page }) => {
@@ -477,6 +519,49 @@ test("updates wait when the page was pressed before the widget knew who the pers
 
   await page.goto("/settings");
   await expect(updates).toBeVisible();
+});
+
+test("updates for someone other than the person the widget knows: nothing is shown and nothing is marked", async ({ page, request }) => {
+  await seedUpdates(request);
+  const before = (await state(request)).users["u-ellis"]!.toldAt;
+  await page.route("**/api/w/updates", async (route) => {
+    const res = await route.fetch();
+    await route.fulfill({ response: res, json: { ...(await res.json()), user: "u-mika" } });
+  });
+  let marks = 0;
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/w/updates/seen")) marks++;
+  });
+  const answered = page.waitForResponse((r) => r.url().endsWith("/api/w/updates"));
+  await page.goto("/");
+  await (await answered).finished();
+  await expect(page.getByRole("button", { name: /^Report, / })).toBeVisible();
+  await page.waitForTimeout(500);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(marks).toBe(0);
+  expect((await state(request)).users["u-ellis"]!.toldAt).toBe(before);
+
+  // Not taken as done for this session either: the next page asks again.
+  await page.unroute("**/api/w/updates");
+  await page.goto("/settings");
+  await expect(page.getByRole("dialog", { name: "Updates on your reports" })).toBeVisible();
+});
+
+test("going to another page while the check is still running: the updates show there", async ({ page, request }) => {
+  await seedUpdates(request);
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  await page.route("**/api/w/updates", async (route) => {
+    await held;
+    await route.continue();
+  });
+  const asked = page.waitForRequest((r) => r.url().endsWith("/api/w/updates"));
+  await page.goto("/");
+  await asked;
+  await page.getByRole("navigation").getByRole("link", { name: "Settings" }).click();
+  await expect(page).toHaveURL(/\/settings$/);
+  release();
+  await expect(page.getByRole("dialog", { name: "Updates on your reports" })).toBeVisible();
 });
 
 test("two overlapping checks show the updates once, and leaving them says who they were for", async ({ page, request }) => {

@@ -126,7 +126,7 @@ export class Widget {
   /** The updates shown on this page view: for the thread's back link and the "Updated" tags in My reports. */
   private news: UpdatesState | null = null;
   /** What was shown, to mark as seen once it is left. */
-  private shown: { asAt: string; intro: boolean; user?: string } | null = null;
+  private shown: { asAt: string; intro: boolean; user: string } | null = null;
   private seenSent = false;
   /** The host page was used (a key or a press) before the check answered: the dialogue waits for the next page. */
   private touched = false;
@@ -190,6 +190,7 @@ export class Widget {
     } catch {
       this.me = null; // privacy mode unknown: treated as on (below), reporting still works
     }
+    if (this.stopped) return;
     this.doc.documentElement.appendChild(this.host);
     this.bind();
     this.render();
@@ -242,6 +243,8 @@ export class Widget {
   private offer(u: WidgetUpdates | null): void {
     // Failed: the next page of the session asks again. Told: an overlapping check was answered first.
     if (!u || this.stopped || this.told) return;
+    // The sign-in changed since the widget asked who this is: these are someone else's.
+    if (u.user !== this.me?.user.id) return;
     const what = u.intro ? "intro" : u.updates.length ? "updates" : null;
     if (!what) return this.markTold();
     // Also busy: the focus is in one of the page's fields (they may have started typing before the widget loaded).
@@ -249,7 +252,7 @@ export class Widget {
     const typing = a instanceof HTMLElement && (a.isContentEditable || /^(input|textarea|select)$/i.test(a.tagName));
     if (this.touched || typing || this.mode || this.compose || this.panel || this.viewer) return;
     this.markTold();
-    this.shown = { asAt: u.asAt, intro: u.intro, user: this.me?.user.id };
+    this.shown = { asAt: u.asAt, intro: u.intro, user: u.user };
     if (what === "intro") this.openIntro();
     else this.openUpdates({ kind: "updates", data: u, opened: new Set() });
   }
@@ -270,6 +273,8 @@ export class Widget {
     this.restoreTitle();
     this.addedTabindex.forEach((el) => el.removeAttribute("tabindex"));
     this.compose?.job.dispose();
+    // A request still open finds nothing to act on when it answers.
+    this.compose = this.panel = this.viewer = null;
     this.host.remove();
   }
 
@@ -350,6 +355,7 @@ export class Widget {
       return;
     }
     this.path = path;
+    this.touched = false;
     this.items = [];
     this.show = null;
     this.hover = this.hl = null;
@@ -358,10 +364,7 @@ export class Widget {
     this.renderFab();
     void this.loadItems();
     // A single-page site's next page: the check runs here if it waited or failed on the last one.
-    if (this.checkDue()) {
-      this.touched = false;
-      void this.fetchNews().then((u) => this.offer(u));
-    }
+    if (this.checkDue()) void this.fetchNews().then((u) => this.offer(u));
   }
 
   private partFor(item: Item): Element | null {
@@ -576,7 +579,8 @@ export class Widget {
       x = Math.max(16, Math.min(r.left, vw - pw - 16));
       y = r.bottom + 12;
       if (y + ph > vh - 16) y = r.top - ph - 12;
-      if (y < 16) y = Math.max(16, vh - ph - 16);
+      if (y < 16) y = vh - ph - 16;
+      y = Math.max(16, Math.min(y, vh - ph - 16)); // the part may be far below the window
     } else {
       x = vw - pw - 24;
       y = Math.max(16, (vh - ph) / 2);
@@ -609,6 +613,7 @@ export class Widget {
   // ---------------------------------------------------------------- the comment panel (RW-1 6–16, RW-1a)
 
   private renderOverlay(): void {
+    if (this.stopped) return;
     const slot = this.slot("overlay");
     if (this.compose) slot.innerHTML = `<div class="rw-scrim" data-act="scrim"></div>${this.composeHtml(this.compose)}`;
     else if (this.panel?.kind === "list") slot.innerHTML = `<div class="rw-scrim" data-act="scrim"></div>${this.listHtml(this.panel)}`;
@@ -743,7 +748,7 @@ export class Widget {
 
   private setPageInert(on: boolean): void {
     const body = this.doc.body;
-    if (!body) return;
+    if (!body || (on && this.stopped)) return;
     if (on && !body.hasAttribute("data-rw-inert")) {
       this.bodyInertBefore = body.inert;
       body.inert = true;

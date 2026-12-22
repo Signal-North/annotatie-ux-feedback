@@ -195,7 +195,7 @@ describe("portal and widget over HTTP", () => {
     const wt = await widgetTok(site.id, "host-u");
     const first = await call("GET", "/api/w/updates", { token: wt, origin: SHOP });
     expect(first.status).toBe(200);
-    expect(first.body).toMatchObject({ intro: true, updates: [] });
+    expect(first.body).toMatchObject({ user: "host-u", intro: true, updates: [] });
     expect(Date.parse(first.body.since)).toBeLessThanOrEqual(Date.parse(first.body.asAt));
     // The dialogue was for someone else (the sign-in has changed since): answered, and nothing is marked.
     const other = await call("POST", "/api/w/updates/seen", { token: wt, origin: SHOP, body: { asAt: first.body.asAt, intro: true, user: "host-before" } });

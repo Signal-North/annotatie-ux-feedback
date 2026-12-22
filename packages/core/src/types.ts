@@ -225,7 +225,9 @@ export interface ReportUpdate {
 }
 
 export interface WidgetUpdates {
-  /** The server's time when it looked: sent back to mark these as shown. */
+  /** The id of the person these are for: sent back when marking them as shown. */
+  user: string;
+  /** The time these go up to, a few seconds before the server looked: sent back to mark these as shown. */
   asAt: string;
   /** When the person was last shown updates (or first checked): the start of these. */
   since: string;

@@ -232,7 +232,7 @@ export function createMcpServer(p: AgentPrincipal, { svc, captures, baseUrl }: M
         origins: s.origins,
         annotatie_base: baseUrl,
         script_tag: `<script src="${baseUrl}/sdk/v1/annotatie.js" data-site="${s.id}" data-token-url="/annotatie/token" async></script>`,
-        node_sdk: { url: `${baseUrl}/sdk/v1/annotatie-node.mjs`, note: "One file, node:crypto only, no dependencies. Vendor it into the host's repository." },
+        node_sdk: { url: `${baseUrl}/sdk/v1/annotatie-node.mjs`, note: `One file, node:crypto only, no dependencies. Vendor it into the host's repository. Always pass base: "${baseUrl}": the SDK's own default can be another deployment.` },
         host_token_route: {
           path: "GET /annotatie/token (same origin as the page, behind the host's own sign-in)",
           returns: '{ "access_token": "...", "expires_in": 300 } with Cache-Control: no-store, or 401/403 for anyone who may not report',

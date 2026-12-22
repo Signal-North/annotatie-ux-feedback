@@ -50,14 +50,16 @@ site's display name. Offer your findings as the recommended option.
 `get_install_kit` for the site gives the script tag, the token route contract and the Node SDK's URL.
 
 **Node hosts.** Download `<annotatie_base>/sdk/v1/annotatie-node.mjs` into the repository (for example
-`lib/annotatie/annotatie-node.mjs`): one file, `node:crypto` only, no dependencies. Then:
+`lib/annotatie/annotatie-node.mjs`): one file, `node:crypto` only, no dependencies. Every call below passes
+`base`, the kit's `annotatie_base`, because the SDK's own default is another deployment, which would be sent the
+person's name and email; read it from `ANNOTATIE_BASE` and stop with an error when that is missing. Then:
 
 - **The token route**, `GET /annotatie/token`, behind the host's own sign-in. Plain Node:
-  `createTokenHandler({ siteId, kid, privateKey: Buffer.from(process.env.ANNOTATIE_SITE_KEY, "base64").toString(), getUser })`. Express, Next,
-  Fastify and the like: call `signAssertion` then `exchange`, and return `{ access_token, expires_in }` with
-  `Cache-Control: no-store`. `getUser` returns `{ id, name, email? }` for people who may report and `null` for
-  everyone else (403).
-- **The tag**, emitted on the server only for permitted users: `annotatieTag({ siteId })` or the kit's
+  `createTokenHandler({ base, siteId, kid, privateKey: Buffer.from(process.env.ANNOTATIE_SITE_KEY, "base64").toString(), getUser })`. Express, Next,
+  Fastify and the like: call `signAssertion({ base, siteId, kid, privateKey, user })` then
+  `exchange({ base, assertion })`, and return `{ access_token, expires_in }` with `Cache-Control: no-store`.
+  `getUser` returns `{ id, name, email? }` for people who may report and `null` for everyone else (403).
+- **The tag**, emitted on the server only for permitted users: `annotatieTag({ base, siteId })` or the kit's
   `script_tag`. A static site or single-page app whose session is a bearer token rather than a cookie: see
   "Static sites" below.
 
@@ -73,7 +75,7 @@ import base64, json, os, time, urllib.parse, urllib.request, uuid
 
 import jwt  # PyJWT, with cryptography installed for EdDSA
 
-BASE = "https://annotatie.consulteasy.co.uk"  # the kit's annotatie_base
+BASE = os.environ["ANNOTATIE_BASE"]  # the kit's annotatie_base; no default, so a missing one fails here
 
 
 def annotatie_token(user_id, name, email=None):
@@ -126,8 +128,8 @@ is left blank in pictures and page copies.
 **CSP:** if the host sends one, add the kit's origins to `script-src`, `connect-src` and `img-src` exactly as
 its `rules` say. Nothing else: the widget draws inside a closed shadow root.
 
-Configuration by environment variables: `ANNOTATIE_SITE_ID`, `ANNOTATIE_SITE_KID`, `ANNOTATIE_SITE_KEY`. The
-site id and kid are not secret and may be committed as defaults; the key never is.
+Configuration by environment variables: `ANNOTATIE_BASE`, `ANNOTATIE_SITE_ID`, `ANNOTATIE_SITE_KID`,
+`ANNOTATIE_SITE_KEY`. The site id and kid are not secret and may be committed as defaults; the key never is.
 
 ## 5. Prove it
 

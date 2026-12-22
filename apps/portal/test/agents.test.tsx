@@ -17,12 +17,14 @@ const ANSWERS: Record<string, unknown> = {
     agents: [
       { ...base, grantId: "g1", clientId: "c1", clientName: "Every agent", sites: [], allSites: true },
       { ...base, grantId: "g2", clientId: "c2", clientName: "One agent", sites: ["s1"] },
+      { ...base, grantId: "g3", clientId: "c3", clientName: "Old agent" },
     ],
   },
   "/api/tokens": {
     tokens: [
       { ...base, id: "t1", name: "every-token", sites: [], allSites: true, expiresAt },
       { ...base, id: "t2", name: "one-token", sites: ["s2"], expiresAt },
+      { ...base, id: "t3", name: "empty-token", sites: [], expiresAt },
     ],
   },
 };
@@ -76,6 +78,12 @@ describe("all sites", () => {
     expect(row("every-token")).toContain("All your sites, including new ones · read");
     expect(row("One agent")).toContain("Acme Shop · read");
     expect(row("one-token")).toContain("Blog · read");
+  });
+
+  it("a record with no site list, or an empty one, says No sites", async () => {
+    await show();
+    expect(row("Old agent")).toContain("No sites · read");
+    expect(row("empty-token")).toContain("No sites · read");
   });
 
   it("the form sends allSites and no sites, and is not chosen by default", async () => {

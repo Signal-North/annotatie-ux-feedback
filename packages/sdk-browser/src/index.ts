@@ -41,6 +41,8 @@ export interface Annotatie {
 }
 
 let running: Widget | null = null;
+/** The start under way: another call meanwhile gets the same one, so two never draw two widgets. */
+let starting: Promise<Annotatie | null> | null = null;
 
 function ready(doc: Document): Promise<void> {
   if (doc.readyState !== "loading") return Promise.resolve();
@@ -48,7 +50,11 @@ function ready(doc: Document): Promise<void> {
 }
 
 /** Starts the widget. Resolves null (and draws nothing) when the host does not give a token. */
-export async function start(options: StartOptions): Promise<Annotatie | null> {
+export function start(options: StartOptions): Promise<Annotatie | null> {
+  return (starting ??= startOnce(options).finally(() => (starting = null)));
+}
+
+async function startOnce(options: StartOptions): Promise<Annotatie | null> {
   if (running) return { stop: () => stopRunning() };
   if (!options?.siteId) return null;
   const base = (options.base ?? DEFAULT_BASE).replace(/\/+$/, "");

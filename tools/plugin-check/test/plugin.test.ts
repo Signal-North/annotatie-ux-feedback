@@ -32,6 +32,24 @@ function runHook(script: string, input: object, env: Record<string, string> = {}
 
 const ask = { hook_event_name: "PreToolUse", tool_name: "AskUserQuestion", tool_input: { questions: [] } };
 
+describe("the install skill's examples", () => {
+  const skill = readFileSync(join(plugin, "skills/install-sdk/SKILL.md"), "utf8");
+
+  it("name no deployment's address in a code block", () => {
+    const blocks = skill.match(/^ *```[\s\S]*?^ *```/gm) ?? [];
+    expect(blocks.length).toBeGreaterThan(1);
+    for (const b of blocks) expect(b).not.toMatch(/https?:\/\//i);
+  });
+
+  it("pass `base` to every Node function that would otherwise use the SDK's own default", () => {
+    for (const fn of ["createTokenHandler", "signAssertion", "exchange", "annotatieTag"]) {
+      const calls = skill.match(new RegExp(`${fn}\\(\\{[^}]*`, "g")) ?? [];
+      expect(calls.length, fn).toBeGreaterThan(0);
+      for (const c of calls) expect(c).toMatch(/\(\{ base,/);
+    }
+  });
+});
+
 describe("marketplace and manifest", () => {
   it("lists the plugin by the same name as its manifest", () => {
     const m = json(join(repo, ".claude-plugin/marketplace.json"));

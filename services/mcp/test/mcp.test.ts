@@ -247,7 +247,7 @@ describe("site setup (the sites permission)", () => {
       origins: ["https://shop.example.com"],
       annotatie_base: BASE,
       script_tag: `<script src="${BASE}/sdk/v1/annotatie.js" data-site="${siteId}" data-token-url="/annotatie/token" async></script>`,
-      node_sdk: { url: `${BASE}/sdk/v1/annotatie-node.mjs`, note: "One file, node:crypto only, no dependencies. Vendor it into the host's repository." },
+      node_sdk: { url: `${BASE}/sdk/v1/annotatie-node.mjs`, note: `One file, node:crypto only, no dependencies. Vendor it into the host's repository. Always pass base: "${BASE}": the SDK's own default can be another deployment.` },
       host_token_route: {
         path: "GET /annotatie/token (same origin as the page, behind the host's own sign-in)",
         returns: '{ "access_token": "...", "expires_in": 300 } with Cache-Control: no-store, or 401/403 for anyone who may not report',

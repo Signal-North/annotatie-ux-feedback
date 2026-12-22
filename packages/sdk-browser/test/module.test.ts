@@ -37,4 +37,18 @@ describe("the widget module", () => {
   it("talks to `base` when it is given", async () => {
     expect(await originsCalled({ base: "https://other.example.test/" })).toEqual(["https://other.example.test"]);
   });
+
+  it("two starts at once give one widget, and stopping it leaves none", async () => {
+    vi.stubGlobal("fetch", async () => new Response("{}", { status: 500 }));
+    const drawn = () => document.querySelectorAll('[data-rw="annotatie"]').length;
+    const options = { siteId: "site_1", getToken: async () => ({ access_token: "t", expires_in: 300 }) };
+    const [first] = await Promise.all([start(options), start(options)]);
+    expect(drawn()).toBe(1);
+    first!.stop();
+    expect(drawn()).toBe(0);
+    // Settled: the next start is a new one.
+    const again = await start(options);
+    expect(drawn()).toBe(1);
+    again!.stop();
+  });
 });

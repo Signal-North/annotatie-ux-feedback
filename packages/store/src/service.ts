@@ -71,6 +71,9 @@ export interface NotifyEvent {
   userIds: string[];
 }
 
+/** How far back the check for updates looks: the API's own request limit. */
+const SETTLE_MS = 10_000;
+
 const DEFAULT_PREFS: Preferences = { quietHours: null, push: { drafts: true, decisions: true } };
 
 type SiteRec = Site & { nextNumber?: number };
@@ -91,7 +94,7 @@ export class Service {
   // ------------------------------------------------------------------ access
 
   private async role(userId: string, siteId: string): Promise<Role | undefined> {
-    const m = await this.db.get<{ role: Role }>(`SITE#${siteId}`, `MEMBER#${userId}`);
+    const m = await this.db.get<{ role: Role }>(`SITE#${siteId}`, `MEMBER#${userId}`, true);
     return m?.role;
   }
 
@@ -464,8 +467,17 @@ export class Service {
     const m = await this.db.get<Rec>(`SITE#${siteId}`, `MEMBER#${userId}`);
     if (!m) throw new HttpError(404, "not_found");
     if (m.role === "owner" && role !== "owner") await this.ensureAnotherOwner(siteId, userId);
-    await this.db.update(`SITE#${siteId}`, `MEMBER#${userId}`, { role });
-    await this.db.update(`USER#${userId}`, `SITE#${siteId}`, { role });
+    const set = {
+      TableName: this.db.table,
+      UpdateExpression: "SET #r = :r",
+      ExpressionAttributeNames: { "#r": "role" },
+      ExpressionAttributeValues: { ":r": role },
+      ConditionExpression: "attribute_exists(pk)",
+    };
+    await this.db.transact([
+      { Update: { ...set, Key: { pk: `SITE#${siteId}`, sk: `MEMBER#${userId}` } } },
+      { Update: { ...set, Key: { pk: `USER#${userId}`, sk: `SITE#${siteId}` } } },
+    ]);
     await this.log(siteId, "site.member", p, { detail: { userId, role } });
     return { userId, name: String(m.name), email: String(m.email), role: role as Role, addedAt: String(m.addedAt) };
   }
@@ -475,8 +487,10 @@ export class Service {
     const m = await this.db.get<Rec>(`SITE#${siteId}`, `MEMBER#${userId}`);
     if (!m) throw new HttpError(404, "not_found");
     if (m.role === "owner") await this.ensureAnotherOwner(siteId, userId);
-    await this.db.delete(`SITE#${siteId}`, `MEMBER#${userId}`);
-    await this.db.delete(`USER#${userId}`, `SITE#${siteId}`);
+    await this.db.transact([
+      { Delete: { TableName: this.db.table, Key: { pk: `SITE#${siteId}`, sk: `MEMBER#${userId}` } } },
+      { Delete: { TableName: this.db.table, Key: { pk: `USER#${userId}`, sk: `SITE#${siteId}` } } },
+    ]);
     await this.log(siteId, "site.member", p, { detail: { userId, removed: true } });
   }
 
@@ -790,9 +804,10 @@ export class Service {
   async updatesFor(p: WidgetPrincipal): Promise<WidgetUpdates> {
     await this.access(p, p.siteId, "viewer");
     const rec = await this.siteUser(p);
-    const now = this.now();
     const told = rec.toldAt;
-    const isNews = (t: number) => t > Date.parse(told) && t <= now.getTime();
+    // A save begun before this time has finished or failed, so none can land behind `told` and be missed; newer ones wait.
+    const asAt = new Date(Math.max(this.now().getTime() - SETTLE_MS, Date.parse(told)));
+    const isNews = (t: number) => t > Date.parse(told) && t <= asAt.getTime();
     // Strongly consistent reads, here and for the messages: `told` moves past what a stale one missed.
     const mine = (await this.siteItems(p.siteId, true)).filter((i) => i.kind === "report" && i.reporter?.kind === "user" && i.reporter.id === p.userId) as Array<
       ItemRec & { resolvedAt?: string; inProgressAt?: string }
@@ -805,7 +820,7 @@ export class Service {
       const replies = maybe
         ? (await this.db.query<Message & Rec>(`ITEM#${i.id}`, { prefix: "MSG#", consistent: true }))
             .map((r) => strip<Message>(r)!)
-            .filter((m) => visibleToUsers(m, now) && m.releaseAt! > told && !(m.author.kind === "user" && m.author.id === p.userId))
+            .filter((m) => visibleToUsers(m, asAt) && m.releaseAt! > told && !(m.author.kind === "user" && m.author.id === p.userId))
             .sort((a, b) => a.releaseAt!.localeCompare(b.releaseAt!) || a.id.localeCompare(b.id))
         : [];
       // A resolution may come with an approved reply, so it too is news only once that can't be undone.
@@ -828,7 +843,7 @@ export class Service {
       });
     }
     updates.sort((a, b) => b.at.localeCompare(a.at));
-    return { asAt: now.toISOString(), since: told, intro: !rec.introAt && !mine.length, updates };
+    return { user: p.userId, asAt: asAt.toISOString(), since: told, intro: !rec.introAt && !mine.length, updates };
   }
 
   /**
@@ -996,7 +1011,8 @@ export class Service {
     }
     const itemSet: Record<string, unknown> = { updatedAt: at, lastTeamReplyAt: at };
     if (msg.resolves) {
-      Object.assign(itemSet, { status: "resolved", resolvedAt: at });
+      itemSet.status = "resolved";
+      if (item.status !== "resolved") itemSet.resolvedAt = at;
       // Undo within the 10 seconds puts the report back where it was.
       await this.db.update(`ITEM#${itemId}`, `MSG#${messageId}`, { resolvedFrom: item.status });
     } else if (["open", "waiting_on_us"].includes(item.status)) itemSet.status = "answered";

@@ -72,7 +72,7 @@ function updatesFor(sub) {
       at,
     });
   }
-  return { asAt: new Date(now).toISOString(), since: u.toldAt, intro: !u.introAt && !mine.length, updates };
+  return { user: sub, asAt: new Date(now).toISOString(), since: u.toldAt, intro: !u.introAt && !mine.length, updates };
 }
 
 const json = (res, status, body, extra = {}) => {

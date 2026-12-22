@@ -29,7 +29,7 @@ export function AgentsScreen() {
   const sites = me?.sites ?? [];
   const usable = sites.filter((s) => s.role === "owner" || s.role === "member");
   const siteNames = (ids: string[]) => ids.map((id) => sites.find((s) => s.id === id)?.name ?? "a site you left").join(", ");
-  const siteText = (r: { sites: string[]; allSites?: boolean }) => (r.allSites ? "All your sites, including new ones" : siteNames(r.sites));
+  const siteText = (r: { sites?: string[]; allSites?: boolean }) => (r.allSites ? "All your sites, including new ones" : siteNames(r.sites ?? []) || "No sites");
   const scopes = (xs: string[]) => xs.map((x) => SCOPE_SHORT[x] ?? x).join(", ");
 
   const doRevoke = async () => {
