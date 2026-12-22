@@ -1479,7 +1479,8 @@ function parseCaptureIntent(v: unknown): Capture | undefined {
       label: str(pr.label, "part.label", 300, true),
       box: { page: rect(box.page), screenshot: rect(box.screenshot) },
       role: str(pr.role, "part.role", 60, true),
-      name: str(pr.name, "part.name", 300, true),
+      // Trimmed like text, outerHTML and ancestors, never refused: a part named by its text can be long.
+      name: typeof pr.name === "string" ? pr.name.trim().slice(0, 300).trim() || undefined : undefined,
       text: typeof pr.text === "string" ? pr.text.slice(0, 500) : undefined,
       outerHTML: typeof pr.outerHTML === "string" ? pr.outerHTML.slice(0, 8192) : undefined,
       ancestors: Array.isArray(pr.ancestors) ? pr.ancestors.slice(0, 30).map((a) => String(a).slice(0, 200)) : undefined,
