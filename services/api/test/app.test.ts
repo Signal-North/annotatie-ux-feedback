@@ -238,6 +238,33 @@ describe("a site in privacy mode", () => {
   });
 });
 
+describe("a report on a large part", () => {
+  it("is taken when the part's name is long, as a whole pane's words are, and the name is cut", async () => {
+    const tok = await portal();
+    const site = (await call("POST", "/api/sites", { token: tok, body: { name: "Big Pane", origins: [SHOP] } })).body;
+    const wt = await widgetTok(site.id);
+    // The widget names a part by its words, cut at 500 characters.
+    const words = "Back to the action log World Sailing Championships ".repeat(12).slice(0, 500);
+    const created = await call("POST", "/api/w/items", {
+      token: wt,
+      origin: SHOP,
+      body: {
+        body: "A link from the log page would help",
+        page: { url: `${SHOP}/log`, path: "/log" },
+        anchor: { selector: "main", label: "main “Back to the action log …”" },
+        capture: {
+          context: { url: `${SHOP}/log`, viewport: { width: 1280, height: 800 }, method: "dom" },
+          part: { selector: "main", label: "main “Back to the action log …”", name: words, text: words, outerHTML: "<main>Back</main>", box: {} },
+          files: {},
+        },
+      },
+    });
+    expect(created.status).toBe(201);
+    const { item } = (await call("GET", `/api/sites/${site.id}/items/${created.body.item.id}`, { token: tok })).body;
+    expect(item.capture.part.name).toBe(words.slice(0, 300));
+  });
+});
+
 describe("page copy sanitising (server side)", () => {
   it("removes scripts, handlers, javascript: and data:text/html URLs, frames and base", () => {
     const dirty = `<!doctype html><html><head><base href="https://evil/"><meta http-equiv="refresh" content="0;url=https://evil"><link rel="stylesheet" href="https://evil/x.css"><script>alert(1)</script></head>
