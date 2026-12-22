@@ -13,6 +13,17 @@ async function setup(opts: Partial<ServiceOptions> = {}) {
   return { svc, owner, site, user, report };
 }
 
+type Sent = { constructor: { name: string }; input: { Key?: { sk: string }; ExpressionAttributeValues?: Record<string, unknown>; ConsistentRead?: boolean } };
+
+/** Runs `before` ahead of every database command, so a test can watch the commands or hold one back. */
+function beforeSend(svc: Awaited<ReturnType<typeof freshService>>, before: (c: Sent) => unknown) {
+  const send = svc.db.doc.send.bind(svc.db.doc) as (c: unknown) => Promise<unknown>;
+  svc.db.doc.send = (async (c: Sent) => {
+    await before(c);
+    return send(c);
+  }) as unknown as typeof svc.db.doc.send;
+}
+
 const code = async (p: Promise<unknown>) => {
   try {
     await p;
@@ -542,5 +553,146 @@ describe("updates on a person's reports (widget)", () => {
     expect(await code(svc.markUpdatesSeen(user, {}))).toBe("invalid_request");
     expect(await code(svc.markUpdatesSeen(user, { asAt: "yesterday" }))).toBe("invalid_request");
     expect(await code(svc.markUpdatesSeen(user, { asAt: "2026-12-18T10:00:00Z", intro: "yes" }))).toBe("invalid_request");
+  });
+
+  it("a resolving reply and its status are news together, only once the undo window has passed", async () => {
+    const { svc, owner, site, user, report, at, seen } = await clocked();
+    await svc.updatesFor(user);
+    at("2026-12-18T10:00:00Z");
+    const draft = await svc.postMessage(agentOf(owner), site.id, report.id, { body: "Fixed now", visibility: "user", resolves: true });
+    await svc.approve(owner, site.id, report.id, draft.id);
+    at("2026-12-18T10:00:05Z");
+    const undone = await svc.updatesFor(user);
+    expect(undone.updates).toEqual([]);
+    await seen(undone.asAt);
+    await svc.undo(owner, site.id, report.id, draft.id);
+    at("2026-12-18T10:00:30Z");
+    expect((await svc.updatesFor(user)).updates).toEqual([]);
+
+    // Approved again and left: the check inside the window does not cost them the news after it.
+    at("2026-12-18T10:01:00Z");
+    await svc.approve(owner, site.id, report.id, draft.id);
+    at("2026-12-18T10:01:05Z");
+    const early = await svc.updatesFor(user);
+    expect(early.updates).toEqual([]);
+    await seen(early.asAt);
+    at("2026-12-18T10:01:12Z");
+    const late = await svc.updatesFor(user);
+    expect(late.updates.map((x) => [x.status, x.replies, x.latest?.body])).toEqual([["resolved", 1, "Fixed now"]]);
+    await seen(late.asAt);
+    expect((await svc.updatesFor(user)).updates).toEqual([]);
+  });
+
+  it("a report saved as resolved waits the same time, and shows when it really happened", async () => {
+    const { svc, owner, site, user, report, at, seen } = await clocked();
+    await svc.updatesFor(user);
+    at("2026-12-18T10:00:00Z");
+    await svc.updateItem(owner, site.id, report.id, { status: "resolved" });
+    at("2026-12-18T10:00:05Z");
+    const early = await svc.updatesFor(user);
+    expect(early.updates).toEqual([]);
+    await seen(early.asAt);
+    at("2026-12-18T10:00:12Z");
+    expect((await svc.updatesFor(user)).updates.map((x) => [x.status, x.at])).toEqual([["resolved", "2026-12-18T10:00:00.000Z"]]);
+  });
+
+  it("a status set after the check's time waits for the next check, and is told once", async () => {
+    const { svc, owner, site, user, report, at, seen } = await clocked();
+    await svc.updatesFor(user);
+    at("2026-12-18T10:00:00Z");
+    // The team moves the report after the check has taken its time and before it reads the reports.
+    let moved = false;
+    beforeSend(svc, async (c) => {
+      if (moved || c.constructor.name !== "QueryCommand") return;
+      moved = true;
+      at("2026-12-18T10:00:01Z");
+      await svc.updateItem(owner, site.id, report.id, { status: "in_progress" });
+    });
+    const first = await svc.updatesFor(user);
+    expect(moved).toBe(true);
+    expect(first).toMatchObject({ asAt: "2026-12-18T10:00:00.000Z", updates: [] });
+    await seen(first.asAt);
+    at("2026-12-18T10:00:02Z");
+    const next = await svc.updatesFor(user);
+    expect(next.updates.map((x) => x.status)).toEqual(["in_progress"]);
+    await seen(next.asAt);
+    expect((await svc.updatesFor(user)).updates).toEqual([]);
+  });
+
+  it("saving resolved again is not news; reopening and resolving again is", async () => {
+    const { svc, owner, site, user, report, at, seen } = await clocked();
+    const resolvedAt = async () => (await svc.db.get<{ resolvedAt?: string }>(`SITE#${site.id}`, `ITEM#${report.id}`, true))!.resolvedAt;
+    await svc.updatesFor(user);
+    at("2026-12-18T10:00:00Z");
+    await svc.updateItem(owner, site.id, report.id, { status: "resolved" });
+    at("2026-12-18T10:01:00Z");
+    const first = await svc.updatesFor(user);
+    expect(first.updates.map((x) => x.status)).toEqual(["resolved"]);
+    await seen(first.asAt);
+    at("2026-12-18T10:02:00Z");
+    await svc.updateItem(owner, site.id, report.id, { status: "resolved" });
+    expect(await resolvedAt()).toBe("2026-12-18T10:00:00.000Z");
+    at("2026-12-18T10:03:00Z");
+    expect((await svc.updatesFor(user)).updates).toEqual([]);
+
+    await svc.updateItem(owner, site.id, report.id, { status: "open" });
+    at("2026-12-18T10:04:00Z");
+    await svc.updateItem(owner, site.id, report.id, { status: "resolved" });
+    at("2026-12-18T10:05:00Z");
+    expect((await svc.updatesFor(user)).updates.map((x) => [x.status, x.at])).toEqual([["resolved", "2026-12-18T10:04:00.000Z"]]);
+  });
+
+  it.each([false, true])("two tabs: an older time written last does not move it back (first-use mark sent with it: %s)", async (intro) => {
+    const { svc, site, at } = await clocked();
+    const newcomer = widgetUser(site.id, "host-user-9", "Nia Brook");
+    await svc.updatesFor(newcomer);
+    at("2026-12-18T10:10:00Z");
+    // The older tab's write is held until the newer tab's is done.
+    let release = () => {};
+    const newerDone = new Promise<void>((r) => (release = r));
+    let held = () => {};
+    const olderHeld = new Promise<void>((r) => (held = r));
+    let first = true;
+    beforeSend(svc, async (c) => {
+      if (!first || c.constructor.name !== "UpdateCommand" || !c.input.Key?.sk.startsWith("SITEUSER#")) return;
+      first = false;
+      held();
+      await newerDone;
+    });
+    const older = svc.markUpdatesSeen(newcomer, { asAt: "2026-12-18T10:00:00Z", ...(intro ? { intro } : {}) });
+    await olderHeld;
+    await svc.markUpdatesSeen(newcomer, { asAt: "2026-12-18T10:05:00Z" });
+    release();
+    await older;
+    expect(await svc.updatesFor(newcomer)).toMatchObject({ since: "2026-12-18T10:05:00.000Z", intro: !intro });
+  });
+
+  it("the check reads the reports and their messages strongly consistently; the lists do not", async () => {
+    const { svc, owner, site, user, report, at } = await clocked();
+    await svc.updatesFor(user);
+    at("2026-12-18T10:00:00Z");
+    await svc.postMessage(owner, site.id, report.id, { body: "Fixed", visibility: "user" });
+    const reads: unknown[] = [];
+    beforeSend(svc, (c) => {
+      if (c.constructor.name === "QueryCommand") reads.push([c.input.ExpressionAttributeValues![":p"], c.input.ConsistentRead ?? false]);
+    });
+    expect((await svc.updatesFor(user)).updates).toHaveLength(1);
+    expect(reads).toEqual([["ITEM#", true], ["MSG#", true]]);
+    reads.length = 0;
+    await svc.listItems(user, site.id, { mine: true });
+    expect(reads).toEqual([["ITEM#", false]]);
+  });
+
+  it("seen for someone else changes nothing: the sign-in changed while the dialogue was open", async () => {
+    const { svc, site, user, at } = await clocked();
+    const newcomer = widgetUser(site.id, "host-user-9", "Nia Brook");
+    await svc.updatesFor(newcomer);
+    at("2026-12-18T10:00:00Z");
+    const asAt = "2026-12-18T10:00:00.000Z";
+    await svc.markUpdatesSeen(newcomer, { asAt, intro: true, user: user.userId });
+    expect(await svc.updatesFor(newcomer)).toMatchObject({ since: "2026-12-18T09:00:00.000Z", intro: true });
+    expect(await code(svc.markUpdatesSeen(newcomer, { asAt, user: 9 }))).toBe("invalid_request");
+    await svc.markUpdatesSeen(newcomer, { asAt, intro: true, user: newcomer.userId });
+    expect(await svc.updatesFor(newcomer)).toMatchObject({ since: asAt, intro: false });
   });
 });

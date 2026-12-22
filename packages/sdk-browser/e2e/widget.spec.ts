@@ -455,6 +455,61 @@ test("updates wait while the person is typing on the page, and show on the next 
   await expect(updates).toBeVisible();
 });
 
+test("updates wait when the page was pressed before the widget knew who the person is", async ({ page, request }) => {
+  await seedUpdates(request);
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  await page.route("**/api/w/me", async (route) => {
+    await held;
+    await route.continue();
+  });
+  const asked = page.waitForRequest((r) => r.url().endsWith("/api/w/me"));
+  const answered = page.waitForResponse((r) => r.url().endsWith("/api/w/updates"));
+  await page.goto("/");
+  await asked;
+  await page.locator("#views").click();
+  release();
+  await answered;
+  await expect(page.getByRole("button", { name: /^Report, / })).toBeVisible();
+  await page.waitForTimeout(500);
+  const updates = page.getByRole("dialog", { name: "Updates on your reports" });
+  await expect(updates).toBeHidden();
+
+  await page.goto("/settings");
+  await expect(updates).toBeVisible();
+});
+
+test("two overlapping checks show the updates once, and leaving them says who they were for", async ({ page, request }) => {
+  await seedUpdates(request);
+  // The first page's reports answer late, so its check is still to be shown when the next page makes its own.
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  await page.route(/\/api\/w\/items\?path=%2F$/, async (route) => {
+    await held;
+    await route.continue();
+  });
+  const checks = countChecks(page);
+  const first = page.waitForResponse((r) => r.url().endsWith("/api/w/updates"));
+  await page.goto("/");
+  await (await first).finished();
+  await page.waitForTimeout(300);
+  await page.getByRole("navigation").getByRole("link", { name: "Settings" }).click();
+  const updates = page.getByRole("dialog", { name: "Updates on your reports" });
+  await expect(updates).toBeVisible();
+  expect(checks.n).toBe(2);
+  const seen = page.waitForRequest((r) => r.url().endsWith("/api/w/updates/seen"));
+  await page.keyboard.press("Escape");
+  await expect(updates).toBeHidden();
+  const { user } = (await seen).postDataJSON() as { user?: string };
+
+  const late = page.waitForResponse((r) => r.url().endsWith("/api/w/items?path=%2F"));
+  release();
+  await (await late).finished();
+  await page.waitForTimeout(500);
+  await expect(updates).toBeHidden();
+  expect(user).toBe("u-ellis");
+});
+
 test("the team resolves a report; the person who sent it closes it", async ({ page, request }) => {
   const report = await openWidget(page);
   await report.click();

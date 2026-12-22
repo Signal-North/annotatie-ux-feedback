@@ -126,7 +126,7 @@ export class Widget {
   /** The updates shown on this page view: for the thread's back link and the "Updated" tags in My reports. */
   private news: UpdatesState | null = null;
   /** What was shown, to mark as seen once it is left. */
-  private shown: { asAt: string; intro: boolean } | null = null;
+  private shown: { asAt: string; intro: boolean; user?: string } | null = null;
   private seenSent = false;
   /** The host page was used (a key or a press) before the check answered: the dialogue waits for the next page. */
   private touched = false;
@@ -179,6 +179,12 @@ export class Widget {
   // ---------------------------------------------------------------- lifecycle
 
   async start(): Promise<void> {
+    // A key or a press on the host page before the session's check answers: no dialogue takes the focus from it.
+    for (const type of ["keydown", "pointerdown"]) {
+      this.on(this.win, type, (e: Event) => {
+        if (!this.fromWidget(e)) this.touched = true;
+      }, true);
+    }
     try {
       this.me = await this.api.me();
     } catch {
@@ -234,7 +240,8 @@ export class Widget {
 
   /** Shows what the check found, unless the person is already busy on the page: then it waits for the next page. */
   private offer(u: WidgetUpdates | null): void {
-    if (!u || this.stopped) return; // Failed: the next page of the session asks again.
+    // Failed: the next page of the session asks again. Told: an overlapping check was answered first.
+    if (!u || this.stopped || this.told) return;
     const what = u.intro ? "intro" : u.updates.length ? "updates" : null;
     if (!what) return this.markTold();
     // Also busy: the focus is in one of the page's fields (they may have started typing before the widget loaded).
@@ -242,7 +249,7 @@ export class Widget {
     const typing = a instanceof HTMLElement && (a.isContentEditable || /^(input|textarea|select)$/i.test(a.tagName));
     if (this.touched || typing || this.mode || this.compose || this.panel || this.viewer) return;
     this.markTold();
-    this.shown = { asAt: u.asAt, intro: u.intro };
+    this.shown = { asAt: u.asAt, intro: u.intro, user: this.me?.user.id };
     if (what === "intro") this.openIntro();
     else this.openUpdates({ kind: "updates", data: u, opened: new Set() });
   }
@@ -252,7 +259,7 @@ export class Widget {
     const s = this.shown;
     if (!s || this.seenSent) return;
     this.seenSent = true;
-    this.api.updatesSeen({ asAt: s.asAt, ...(s.intro ? { intro: true } : {}) }).catch(() => undefined);
+    this.api.updatesSeen({ asAt: s.asAt, user: s.user, ...(s.intro ? { intro: true } : {}) }).catch(() => undefined);
   }
 
   stop(): void {
@@ -292,12 +299,6 @@ export class Widget {
         this.drawBoxes();
       }
     });
-    // A key or a press on the host page before the session's check answers: no dialogue takes the focus from it.
-    for (const type of ["keydown", "pointerdown"]) {
-      this.on(this.win, type, (e: Event) => {
-        if (!this.fromWidget(e)) this.touched = true;
-      }, true);
-    }
     this.on(this.win, "focusin", (e: FocusEvent) => this.onFocusIn(e), true);
     this.on(this.win, "keydown", (e: KeyboardEvent) => this.onKeyDown(e), true);
     this.on(this.win, "scroll", () => this.scheduleLayout(), { capture: true, passive: true });

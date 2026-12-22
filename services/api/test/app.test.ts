@@ -197,6 +197,11 @@ describe("portal and widget over HTTP", () => {
     expect(first.status).toBe(200);
     expect(first.body).toMatchObject({ intro: true, updates: [] });
     expect(Date.parse(first.body.since)).toBeLessThanOrEqual(Date.parse(first.body.asAt));
+    // The dialogue was for someone else (the sign-in has changed since): answered, and nothing is marked.
+    const other = await call("POST", "/api/w/updates/seen", { token: wt, origin: SHOP, body: { asAt: first.body.asAt, intro: true, user: "host-before" } });
+    expect(other.status).toBe(204);
+    expect((await call("GET", "/api/w/updates", { token: wt, origin: SHOP })).body).toMatchObject({ since: first.body.since, intro: true });
+    expect((await call("POST", "/api/w/updates/seen", { token: wt, origin: SHOP, body: { asAt: first.body.asAt, user: 7 } })).status).toBe(400);
     const seen = await call("POST", "/api/w/updates/seen", { token: wt, origin: SHOP, body: { asAt: first.body.asAt, intro: true } });
     expect(seen.status).toBe(204);
     expect(seen.headers["access-control-allow-origin"]).toBe(SHOP);

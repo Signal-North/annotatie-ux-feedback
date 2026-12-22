@@ -153,7 +153,7 @@ export class Db {
 
   async query<T = Rec>(
     pk: string,
-    opts: { prefix?: string; after?: string; before?: string; limit?: number; descending?: boolean } = {},
+    opts: { prefix?: string; after?: string; before?: string; limit?: number; descending?: boolean; consistent?: boolean } = {},
   ): Promise<T[]> {
     const out: T[] = [];
     let start: Record<string, unknown> | undefined;
@@ -181,6 +181,7 @@ export class Db {
           ExpressionAttributeNames: names,
           ExpressionAttributeValues: values,
           ScanIndexForward: !opts.descending,
+          ConsistentRead: opts.consistent ?? false,
           ExclusiveStartKey: start,
           ...(opts.limit ? { Limit: opts.limit + 2 } : {}),
         }),
