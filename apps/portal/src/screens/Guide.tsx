@@ -89,7 +89,7 @@ app.get("/annotatie/token", async (req, res) => {
           <h2 class="sec-h">1. Add the Annotatie plugin to Claude Code</h2>
           <div class="card stack">
             <p>In Claude Code, run these two commands. The plugin brings the connector, the skills and the response loop.</p>
-            <Cmd label="Add the marketplace" text="/plugin marketplace add wraithrmm/annotatie-ux-feedback" />
+            <Cmd label="Add the marketplace" text="/plugin marketplace add Signal-North/annotatie-ux-feedback" />
             <Cmd label="Install the plugin" text="/plugin install annotatie@annotatie" />
             <p class="meta">The plugin's repository is private for now: your GitHub account needs read access to it. Ask the person who runs Annotatie for your organisation.</p>
           </div>
