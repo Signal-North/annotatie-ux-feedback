@@ -1136,7 +1136,7 @@ export class Service {
     const out: Array<{ site: Pick<Site, "id" | "name">; item: Item }> = [];
     for (const s of sites) {
       if (filter.site && s.id !== filter.site) continue;
-      for (const i of await this.siteItems(s.id)) {
+      for (const i of await this.siteItems(s.id, true)) {
         if (!i.decision) continue;
         if (filter.questionsOnly && !i.decision.asker) continue;
         if (filter.asker && i.decision.asker?.name !== filter.asker) continue;
@@ -1181,7 +1181,8 @@ export class Service {
     const sites = await this.mySites(p, false);
     const events: LogEvent[] = [];
     for (const s of sites) {
-      const rows = await this.db.query<LogEvent & Rec>(`SITE#${s.id}`, since ? { after: `LOG#${since}`, prefix: "LOG#" } : { prefix: "LOG#" });
+      // Strongly consistent: the cursor moves past what a stale read missed.
+      const rows = await this.db.query<LogEvent & Rec>(`SITE#${s.id}`, { ...(since ? { after: `LOG#${since}` } : {}), prefix: "LOG#", consistent: true });
       events.push(...rows.map((r) => strip<LogEvent>(r)!));
     }
     events.sort((a, b) => a.id.localeCompare(b.id));

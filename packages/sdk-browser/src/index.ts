@@ -56,6 +56,7 @@ function ready(doc: Document): Promise<void> {
  */
 export async function start(options: StartOptions): Promise<Annotatie | null> {
   if (running) return running;
+  starting?.stop();
   if (!options?.siteId) return null;
   const base = (options.base ?? DEFAULT_BASE).replace(/\/+$/, "");
   const tokens = new TokenSource({
@@ -75,7 +76,6 @@ export async function start(options: StartOptions): Promise<Annotatie | null> {
       if (starting === handle) starting = null;
     },
   };
-  starting?.stop();
   starting = handle;
   try {
     await tokens.get();
@@ -85,14 +85,14 @@ export async function start(options: StartOptions): Promise<Annotatie | null> {
   }
   await ready(document);
   if (stopped) return null;
-  widget = new Widget({
-    api: new Api(base, tokens),
-    theme: options.theme ?? "neutral",
-    ...(options.buildId ? { buildId: options.buildId } : {}),
-    ...(options.signInUrl ? { signInUrl: options.signInUrl } : {}),
-    ...(options.route ? { route: options.route } : {}),
-  });
   try {
+    widget = new Widget({
+      api: new Api(base, tokens),
+      theme: options.theme ?? "neutral",
+      ...(options.buildId ? { buildId: options.buildId } : {}),
+      ...(options.signInUrl ? { signInUrl: options.signInUrl } : {}),
+      ...(options.route ? { route: options.route } : {}),
+    });
     await widget.start();
   } catch (e) {
     handle.stop();

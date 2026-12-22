@@ -459,6 +459,18 @@ describe("membership", () => {
     expect(reads).toEqual([true, true]); // the memberships, then the site itself
   });
 
+  it("changes and decisions are read strongly consistently", async () => {
+    const { svc, owner } = await setup();
+    const reads: unknown[] = [];
+    beforeSend(svc, (c) => {
+      if (/^(Query|Get)Command$/.test(c.constructor.name)) reads.push((c.input as { ConsistentRead?: boolean }).ConsistentRead);
+    });
+    await svc.changes(owner);
+    await svc.changes(owner, "0");
+    await svc.decisions(owner);
+    expect(reads).toEqual(Array(9).fill(true)); // three each: the memberships, the site, its records
+  });
+
   it("a token without the read right gets no list, change or decision from any site", async () => {
     const { svc, owner } = await setup();
     const { token } = await svc.createToken(owner, { name: "Set-up only", allSites: true, scopes: ["sites"] });

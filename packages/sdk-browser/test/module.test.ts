@@ -80,6 +80,41 @@ describe("the widget module", () => {
     next!.stop();
   });
 
+  it("a later start with no site stops one under way", async () => {
+    vi.stubGlobal("fetch", async () => new Response("{}", { status: 500 }));
+    let answer!: (t: { access_token: string; expires_in: number }) => void;
+    const first = start({ siteId: "site_1", getToken: () => new Promise((r) => (answer = r)) });
+    expect(await start({ siteId: "" })).toBeNull();
+    answer({ access_token: "first", expires_in: 300 });
+    expect(await first).toBeNull();
+    expect(document.querySelector('[data-rw="annotatie"]')).toBeNull();
+  });
+
+  it("can be stopped while the page's reports are still loading, and then leaves the page's saved state alone", async () => {
+    let items!: (r: Response) => void;
+    vi.stubGlobal("fetch", (url: string) => (url.includes("/api/w/items") ? new Promise<Response>((r) => (items = r)) : Promise.resolve(new Response("{}", { status: 500 }))));
+    sessionStorage.setItem("annotatie:open", "itm_1");
+    const widget = await start({ siteId: "site_1", getToken: async () => ({ access_token: "t", expires_in: 300 }) });
+    expect(document.querySelector('[data-rw="annotatie"]')).not.toBeNull();
+    widget!.stop();
+    expect(document.querySelector('[data-rw="annotatie"]')).toBeNull();
+    items(new Response(JSON.stringify({ items: [] }), { status: 200 }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sessionStorage.getItem("annotatie:open")).toBe("itm_1");
+    sessionStorage.clear();
+  });
+
+  it("a widget that cannot be made leaves no token refresh running", async () => {
+    vi.useFakeTimers();
+    try {
+      const options = { siteId: "site_1", theme: "none such" as never, getToken: async () => ({ access_token: "t", expires_in: 300 }) };
+      await expect(start(options)).rejects.toThrow();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("a start that fails leaves nothing behind, and the next one works", async () => {
     vi.stubGlobal("fetch", async () => new Response("{}", { status: 500 }));
     const getToken = vi.fn(async () => ({ access_token: "t", expires_in: 300 }));

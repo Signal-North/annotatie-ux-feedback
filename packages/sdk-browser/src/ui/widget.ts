@@ -194,9 +194,15 @@ export class Widget {
     this.doc.documentElement.appendChild(this.host);
     this.bind();
     this.render();
+    // Not waited for: the host gets its stop() as soon as there is something to stop.
+    this.firstLoad().catch(() => undefined);
+  }
+
+  private async firstLoad(): Promise<void> {
     // Once per session, on its first page: the first-use dialogue, or the updates on the person's reports.
     const news = this.checkDue() ? this.fetchNews() : null;
     await this.loadItems();
+    if (this.stopped) return; // the report to reopen is the next widget's
     try {
       const open = this.win.sessionStorage.getItem(OPEN_KEY);
       if (open) {
@@ -1286,9 +1292,13 @@ export class Widget {
 
   private replySending = false;
 
-  /** The person closed the report or replied to it: its row in the updates no longer asks them to check it. */
-  private checked(id: string): void {
-    for (const u of this.news?.data.updates ?? []) if (u.item.id === id && u.status === "resolved") u.status = undefined;
+  /** The person closed the report or replied to it: its row in the updates no longer tells the status before that. */
+  private acted(id: string, item?: Item): void {
+    for (const u of this.news?.data.updates ?? []) {
+      if (u.item.id !== id) continue;
+      u.status = undefined;
+      if (item) u.item = item;
+    }
   }
 
   private async confirmClose(): Promise<void> {
@@ -1299,8 +1309,7 @@ export class Widget {
     this.focus('[data-act="confirm-close"]');
     this.say("Closing the report.");
     try {
-      await this.api.closeReport(st.id);
-      this.checked(st.id);
+      this.acted(st.id, await this.api.closeReport(st.id));
       st.closing = "closed";
       await this.loadThread(st, true);
       this.renderOverlay();
@@ -1349,7 +1358,7 @@ export class Widget {
     this.say("Sending your reply.");
     try {
       await this.api.reply(st.id, st.reply);
-      this.checked(st.id);
+      this.acted(st.id);
       this.replySending = false;
       st.reply = "";
       st.replyFailures = 0;

@@ -438,7 +438,7 @@ test("updates: a report closed from them no longer asks to be checked, even if i
   await close.click();
   await expect(close).toHaveCount(0);
   await thread.getByRole("button", { name: "All updates" }).click();
-  await expect(updates.getByRole("button", { name: "Report 5", exact: true })).toBeVisible();
+  await expect(updates.getByRole("button", { name: "Report 5", exact: true })).toContainText("Closed");
 });
 
 test("updates: shown on the first page of a session, a report opened from them, and not shown again", async ({ page, context, request }) => {
