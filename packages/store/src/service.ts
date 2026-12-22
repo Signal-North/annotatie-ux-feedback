@@ -48,7 +48,7 @@ import {
   type WidgetUpdates,
 } from "@annotatie/core";
 import { Db, type Rec, isConditionFailure, strip, ttlAt } from "./db.js";
-import type { AgentPrincipal, PersonPrincipal, Principal, WidgetPrincipal } from "./principal.js";
+import { sitesOf, type AgentPrincipal, type PersonPrincipal, type Principal, type WidgetPrincipal } from "./principal.js";
 
 export interface ServiceOptions {
   /** The platform kill switch (OpenTofu auto_approve_allowed). */
@@ -1167,10 +1167,14 @@ export class Service {
     });
   }
 
-  async createToken(p: PersonPrincipal, body: { name?: unknown; sites?: unknown; scopes?: unknown; expiresInDays?: unknown }) {
+  async createToken(p: PersonPrincipal, body: { name?: unknown; sites?: unknown; allSites?: unknown; scopes?: unknown; expiresInDays?: unknown }) {
     const name = reqStr(body.name, "name", LIMITS.name);
-    const sites = Array.isArray(body.sites) ? body.sites.map(String) : [];
-    if (!sites.length) throw new HttpError(400, "invalid_request", "Choose at least one site.");
+    const allSites = body.allSites === true;
+    const sites = !allSites && Array.isArray(body.sites) ? body.sites.map(String) : [];
+    if (allSites) {
+      const mine = await this.mySites(p, false);
+      if (!mine.some((s) => s.role && roleAtLeast(s.role, "member"))) throw new HttpError(403, "forbidden", "Needs the member role on at least one site.");
+    } else if (!sites.length) throw new HttpError(400, "invalid_request", "Choose at least one site.");
     for (const s of sites) await this.access(p, s, "member");
     const scopes = parseScopes(body.scopes);
     const days = Number(body.expiresInDays ?? 90);
@@ -1179,7 +1183,7 @@ export class Service {
     const hash = sha256(token);
     const id = newId(this.now().getTime());
     const expiresAt = new Date(this.now().getTime() + days * 86400_000).toISOString();
-    const pat: PersonalAccessToken = { id, name, sites, scopes, createdAt: this.now().toISOString(), expiresAt };
+    const pat: PersonalAccessToken = { id, name, sites, ...(allSites ? { allSites } : {}), scopes, createdAt: this.now().toISOString(), expiresAt };
     await this.db.put({ pk: `PAT#${hash}`, sk: "META", ...pat, userId: p.userId, ttl: ttlAt(expiresAt) });
     await this.db.put({ pk: `USER#${p.userId}`, sk: `PAT#${id}`, ...pat, hash, ttl: ttlAt(expiresAt) });
     return { token, pat };
@@ -1209,7 +1213,7 @@ export class Service {
       kind: "agent",
       userId: r.userId,
       name: user.name,
-      sites: r.sites,
+      sites: sitesOf(r),
       scopes: new Set(r.scopes),
       via: { kind: "token", clientName: r.name, clientId: `pat:${r.id}` },
       patId: r.id,
@@ -1218,7 +1222,7 @@ export class Service {
 
   // ------------------------------------------------------------------ connected agents (OAuth grants)
 
-  async recordGrant(userId: string, g: { grantId: string; clientId: string; clientName: string; sites: string[]; scopes: string[] }) {
+  async recordGrant(userId: string, g: { grantId: string; clientId: string; clientName: string; sites: string[]; allSites?: boolean; scopes: string[] }) {
     const at = this.now().toISOString();
     await this.db.put({ pk: `GRANT#${g.grantId}`, sk: "META", userId, ...g, createdAt: at });
     await this.db.put({ pk: `USER#${userId}`, sk: `GRANT#${g.grantId}`, ...g, createdAt: at });

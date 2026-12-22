@@ -25,6 +25,11 @@ export interface AgentPrincipal {
   patId?: string;
 }
 
+/** The sites a grant or token record allows. Only `allSites: true` means all; no list, or an empty one, means none. */
+export function sitesOf(r: { sites?: string[]; allSites?: boolean }): string[] | null {
+  return r.allSites === true ? null : (r.sites ?? []);
+}
+
 /** A person on a host site, through the widget. */
 export interface WidgetPrincipal {
   kind: "widget";

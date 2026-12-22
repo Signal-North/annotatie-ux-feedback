@@ -110,6 +110,22 @@ describe("auth", () => {
   });
 });
 
+describe("all sites", () => {
+  it("list_sites includes a site created in the portal after the token or the grant", async () => {
+    const riley = await person(svc, "Riley Second");
+    const first = await svc.createSite(riley, { name: "First", origins: ["https://first.example.com"] });
+    const all = (await svc.createToken(riley, { name: "All", allSites: true, scopes: ["read"] })).token;
+    const listed = (await svc.createToken(riley, { name: "Listed", sites: [first.id], scopes: ["read"] })).token;
+    await svc.recordGrant(riley.userId, { grantId: "g-every", clientId: "c1", clientName: "Claude Code", sites: [], allSites: true, scopes: ["read"] });
+    const jwt = await signMcp({ sub: riley.userId, gid: "g-every", client_id: "c1" });
+    const later = await svc.createSite(riley, { name: "Later", origins: ["https://later.example.com"] });
+    const ids = async (t: string) => data(await call(t, "list_sites")).map((s: { id: string }) => s.id);
+    expect(await ids(all)).toEqual([first.id, later.id]);
+    expect(await ids(jwt)).toEqual([first.id, later.id]);
+    expect(await ids(listed)).toEqual([first.id]);
+  });
+});
+
 describe("tools", () => {
   it("lists every tool", async () => {
     const r = await rpc(fullPat, "tools/list");

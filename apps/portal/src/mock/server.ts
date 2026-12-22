@@ -408,7 +408,7 @@ export function createMock(origin: string) {
     if (is("POST", "tokens")) {
       const days = Number(body.expiresInDays);
       if (!body.name || !(days >= 1 && days <= 365)) throw new HttpError(400, "invalid", "Give it a name and an expiry of 1 to 365 days.");
-      const pat: PersonalAccessToken = { id: id(), name: body.name, sites: body.sites, scopes: body.scopes, createdAt: new Date().toISOString(), expiresAt: later(days) };
+      const pat: PersonalAccessToken = { id: id(), name: body.name, ...(body.allSites === true ? { sites: [], allSites: true } : { sites: body.sites }), scopes: body.scopes, createdAt: new Date().toISOString(), expiresAt: later(days) };
       st.tokens.push(pat);
       return { token: `ann_pat_mock${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`, pat };
     }

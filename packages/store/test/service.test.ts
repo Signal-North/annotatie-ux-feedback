@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { HttpError } from "@annotatie/core";
 import type { ServiceOptions } from "../src/service.js";
+import { mcpPrincipal } from "../src/tokens.js";
 import { agentOf, freshService, page, person, widgetUser } from "./helpers.js";
 
 async function setup(opts: Partial<ServiceOptions> = {}) {
@@ -217,7 +218,100 @@ describe("tokens, invites, keys", () => {
     expect(await svc.principalFromPat("ann_pat_nope")).toBeUndefined();
   });
 
-  it("an invite is single use and adds the member", async () => {
+  it("an all-sites token sees a site created afterwards; a token with a list does not", async () => {
+    const { svc, owner, site } = await setup();
+    const all = await svc.createToken(owner, { name: "All", allSites: true, scopes: ["read"] });
+    const some = await svc.createToken(owner, { name: "Some", sites: [site.id], scopes: ["read"] });
+    expect(all.pat).toMatchObject({ allSites: true, sites: [] });
+    expect(some.pat.allSites).toBeUndefined();
+    const later = await svc.createSite(owner, { name: "Blog", origins: ["https://blog.example.com"] });
+    const pAll = (await svc.principalFromPat(all.token))!;
+    const pSome = (await svc.principalFromPat(some.token))!;
+    expect(pAll.sites).toBeNull();
+    expect((await svc.mySites(pAll)).map((s) => s.id)).toEqual([site.id, later.id]);
+    expect((await svc.mySites(pSome)).map((s) => s.id)).toEqual([site.id]);
+    expect((await svc.changes(pAll)).events.some((e) => e.siteId === later.id)).toBe(true);
+    expect((await svc.changes(pSome)).events.some((e) => e.siteId === later.id)).toBe(false);
+    expect((await svc.listTokens(owner)).find((t) => t.name === "All")).toMatchObject({ allSites: true, sites: [] });
+  });
+
+  it("an all-sites token ignores a list sent with it", async () => {
+    const { svc, owner, site } = await setup();
+    const { pat } = await svc.createToken(owner, { name: "Both", allSites: true, sites: [site.id], scopes: ["read"] });
+    expect(pat).toMatchObject({ allSites: true, sites: [] });
+  });
+
+  it("an empty or missing list without allSites means no sites", async () => {
+    const { svc, owner, site } = await setup();
+    const { token } = await svc.createToken(owner, { name: "Emptied", sites: [site.id], scopes: ["read"] });
+    const [row] = await svc.db.query<{ pk: string; sk: string; hash: string }>(`USER#${owner.userId}`, { prefix: "PAT#" });
+    for (const sites of [[], undefined]) {
+      await svc.db.update(`PAT#${row!.hash}`, "META", { sites });
+      const p = (await svc.principalFromPat(token))!;
+      expect(p.sites).toEqual([]);
+      expect(await svc.mySites(p)).toEqual([]);
+      expect((await svc.changes(p)).events).toEqual([]);
+      expect(await code(svc.access(p, site.id, "viewer", "read"))).toBe("not_found");
+    }
+  });
+
+  it("an all-sites token loses a site the person has left, and can only read where they are a viewer", async () => {
+    const { svc, owner, site, report } = await setup();
+    const second = await svc.createSite(owner, { name: "Blog", origins: ["https://blog.example.com"] });
+    const other = await person(svc, "Sam Member");
+    await svc.addMember(site.id, other.userId, "member");
+    await svc.addMember(second.id, other.userId, "viewer");
+    const { token } = await svc.createToken(other, { name: "All", allSites: true, scopes: ["read", "reply", "decide"] });
+    const p = (await svc.principalFromPat(token))!;
+    expect((await svc.mySites(p)).map((s) => s.id)).toEqual([site.id, second.id]);
+    expect(await code(svc.access(p, second.id, "viewer", "read"))).toBe("ok");
+    expect(await code(svc.createItem(p, second.id, { kind: "conversation", title: "Hello" }))).toBe("forbidden");
+    expect(await code(svc.createItem(p, site.id, { kind: "conversation", title: "Hello", body: "Hello" }))).toBe("ok");
+    await svc.removeMember(owner, site.id, other.userId);
+    expect((await svc.mySites(p)).map((s) => s.id)).toEqual([second.id]);
+    expect(await code(svc.getItem(p, site.id, report.id))).toBe("not_found");
+  });
+
+  it("allSites must be the boolean true, from a member or owner of at least one site", async () => {
+    const { svc, owner, site } = await setup();
+    for (const allSites of ["true", 1, "1", false, {}]) {
+      const e = await svc.createToken(owner, { name: "T", allSites, scopes: ["read"] }).catch((x: HttpError) => x);
+      expect(e).toMatchObject({ status: 400, code: "invalid_request", message: "Choose at least one site." });
+    }
+    const listed = await svc.createToken(owner, { name: "T", allSites: "true", sites: [site.id], scopes: ["read"] });
+    expect((await svc.principalFromPat(listed.token))?.sites).toEqual([site.id]);
+    const viewer = await person(svc, "Vic Viewer");
+    expect(await code(svc.createToken(viewer, { name: "T", allSites: true, scopes: ["read"] }))).toBe("forbidden");
+    await svc.addMember(site.id, viewer.userId, "viewer");
+    expect(await code(svc.createToken(viewer, { name: "T", allSites: true, scopes: ["read"] }))).toBe("forbidden");
+  });
+
+  it("a site made by an all-sites agent leaves its record as it was", async () => {
+    const { svc, owner } = await setup();
+    const { token } = await svc.createToken(owner, { name: "Setup", allSites: true, scopes: ["read", "sites"] });
+    const made = await svc.createSite((await svc.principalFromPat(token))!, { name: "Blog", origins: ["https://blog.example.com"] });
+    const p = (await svc.principalFromPat(token))!;
+    expect(p.sites).toBeNull();
+    expect((await svc.mySites(p)).some((s) => s.id === made.id)).toBe(true);
+    expect((await svc.listTokens(owner))[0]).toMatchObject({ allSites: true, sites: [] });
+  });
+
+  it("mcpPrincipal: an allSites grant gives null sites, an old record its list, an empty or missing list none", async () => {
+    const { svc, owner, site } = await setup();
+    const g = { clientId: "c1", clientName: "Claude Code", scopes: ["read"] };
+    await svc.recordGrant(owner.userId, { ...g, grantId: "g-all", sites: [], allSites: true });
+    await svc.recordGrant(owner.userId, { ...g, grantId: "g-old", sites: [site.id] });
+    await svc.recordGrant(owner.userId, { ...g, grantId: "g-none", sites: [] });
+    await svc.recordGrant(owner.userId, { ...g, grantId: "g-missing", sites: undefined as unknown as string[] });
+    const sitesOf = async (gid: string) => (await mcpPrincipal({ sub: owner.userId, gid }, svc)).sites;
+    expect(await sitesOf("g-all")).toBeNull();
+    expect(await sitesOf("g-old")).toEqual([site.id]);
+    expect(await sitesOf("g-none")).toEqual([]);
+    expect(await sitesOf("g-missing")).toEqual([]);
+    expect((await svc.listAgents(owner)).find((a) => a.grantId === "g-all")).toMatchObject({ allSites: true, sites: [] });
+  });
+
+  it("an invite is single use and adds the member",async () => {
     const { svc, owner, site } = await setup();
     const inv = await svc.createInvite(owner, "ana@example.com", { siteId: site.id, role: "member" });
     const token = inv.url.split("/").pop()!;

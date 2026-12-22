@@ -11,6 +11,7 @@ facts in step 1 and signs the connector in once.
 
 Load `using-annotatie` first. If the annotatie tools aren't there, the connector isn't signed in: tell the
 person to run `/mcp`, sign in to **annotatie**, and leave **"Set up sites"** ticked on the consent screen.
+If they will add more sites later, recommend ticking **"All my sites, including ones I add later"** there too.
 
 ## 1. Understand the host (read, don't ask)
 

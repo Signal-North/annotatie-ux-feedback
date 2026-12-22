@@ -101,7 +101,7 @@ app.get("/annotatie/token", async (req, res) => {
                 Choose <b>annotatie</b>, then sign in with your passkey.
               </li>
               <li>
-                On <b>Allow an agent?</b>, tick the sites it may use. Leave <b>Set up sites</b> ticked if it should install the widget for you.
+                On <b>Allow an agent?</b>, tick the sites it may use, or all your sites, including ones you add later. Leave <b>Set up sites</b> ticked if it should install the widget for you.
               </li>
               <li>Allow. Claude now acts as you: everything it writes is signed with your name.</li>
             </ol>

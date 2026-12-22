@@ -13,6 +13,9 @@ One install gives an agent the Annotatie connector, its skills, and the rules fo
 /annotatie:liaison 5m     in the session that orchestrates other agents
 ```
 
+On the consent screen, tick **"All my sites, including ones I add later"** if you will add sites later. With
+only named sites ticked, the agent can't see a site you add in the portal afterwards until you connect it again.
+
 The repository is private: Claude Code clones it with your own git credentials (an SSH key in your agent, or
 `gh auth login` then `gh auth setup-git`). Turn on auto-update for the marketplace in `/plugin`, or run
 `/plugin marketplace update annotatie`.

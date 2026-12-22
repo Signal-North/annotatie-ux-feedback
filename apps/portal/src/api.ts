@@ -163,7 +163,7 @@ export function createApi(request: Requester) {
 
     // tokens and agents
     tokens: () => call<{ tokens: PersonalAccessToken[] }>("GET", "/api/tokens"),
-    createToken: (b: { name: string; sites: string[]; scopes: AgentScope[]; expiresInDays: number }) =>
+    createToken: (b: { name: string; sites?: string[]; allSites?: true; scopes: AgentScope[]; expiresInDays: number }) =>
       call<{ token: string; pat: PersonalAccessToken }>("POST", "/api/tokens", b),
     revokeToken: (id: string) => call<void>("DELETE", `/api/tokens/${enc(id)}`),
     agents: () => call<{ agents: AgentGrant[] }>("GET", "/api/agents"),

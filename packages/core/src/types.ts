@@ -291,6 +291,8 @@ export interface PersonalAccessToken {
   id: string;
   name: string;
   sites: string[];
+  /** Every site the person belongs to, now and later; `sites` is then empty and not used. */
+  allSites?: boolean;
   scopes: AgentScope[];
   createdAt: string;
   expiresAt: string;
@@ -302,6 +304,8 @@ export interface AgentGrant {
   clientId: string;
   clientName: string;
   sites: string[];
+  /** Every site the person belongs to, now and later; `sites` is then empty and not used. */
+  allSites?: boolean;
   scopes: string[];
   createdAt: string;
   lastUsedAt?: string;

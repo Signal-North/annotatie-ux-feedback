@@ -179,8 +179,9 @@ export function mountRoutes(provider: Provider, { svc, baseUrl }: RouteDeps): vo
           const client = await provider.Client.find(clientId);
           if (!client) throw new HttpError(400, "invalid_request");
           const mine = await svc.mySites({ kind: "person", userId: accountId, name: "", via: { kind: "portal" } }, false);
-          const sites = list(body.site).filter((s) => mine.some((m) => m.id === s));
-          if (!sites.length) throw new HttpError(400, "invalid_request", "Choose at least one site.");
+          const allSites = mine.length > 0 && body.all_sites === "1";
+          const sites = allSites ? [] : list(body.site).filter((s) => mine.some((m) => m.id === s));
+          if (!allSites && !sites.length) throw new HttpError(400, "invalid_request", "Choose at least one site.");
           const scopes = [...new Set(["read", ...list(body.scope)])].filter((s) => (AGENT_SCOPES as readonly string[]).includes(s));
 
           let grant = details.grantId ? await provider.Grant.find(details.grantId) : undefined;
@@ -193,7 +194,7 @@ export function mountRoutes(provider: Provider, { svc, baseUrl }: RouteDeps): vo
           // choice above, recorded in our table and checked by the MCP server on every call.
           grant.addResourceScope(resource, AGENT_SCOPES.join(" "));
           const grantId = await grant.save();
-          await svc.recordGrant(accountId, { grantId, clientId, clientName: String(client.clientName ?? clientId).slice(0, LIMITS.name), sites, scopes });
+          await svc.recordGrant(accountId, { grantId, clientId, clientName: String(client.clientName ?? clientId).slice(0, LIMITS.name), sites, ...(allSites ? { allSites } : {}), scopes });
           const to = await provider.interactionResult(ctx.req, ctx.res, { consent: { grantId } }, { mergeWithLastSubmission: true });
           ctx.status = 303;
           ctx.redirect(to);

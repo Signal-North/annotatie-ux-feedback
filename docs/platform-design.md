@@ -187,6 +187,11 @@ person to `/oauth/authorize`, which shows Annotatie's own sign-in page (passkey 
 - **Scopes:** `read`, `reply`, `reply:client` (may post client-visible messages), `status`, `decide`
   (may raise decisions), `snapshot:read`. The consent screen lets the person untick any of them and pick
   the sites. Refresh tokens expire after 90 days without use.
+- **All sites, or a list.** The person picks named sites, or "All my sites, including ones I add later" (not
+  ticked by default), on the consent screen and in the token form. The grant or token then holds
+  `allSites: true` and an empty list, and covers whatever sites the person belongs to at each call. It widens
+  where the agent may act, not what it may do: the scopes hold, the person's role on each site still applies,
+  and a site the person leaves is lost at once. An empty list without `allSites` means no sites.
 - **The agent acts as the person who consented.** Its replies are authored and signed as that person
   (D-499 (3)). The consented client's name ("Claude Code on Richard's PC") is recorded in the internal
   audit only (§9.5).
@@ -210,7 +215,7 @@ One DynamoDB table (`pk`, `sk`) plus two global secondary indexes; snapshot bodi
 | Snapshot | `ITEM#<itemId>` / `SNAP#<id>` | S3 key, size, viewport, scroll, build id, captured at |
 | Capture (6 Nov 2026) | on the Item | the part record and context; S3 keys of the screenshot, marked screenshot, close-up and page copy (`capture-design.md` §1, §7) |
 | OAuth records | `OIDC#<kind>#<id>` | the authorization server's own records (clients, grants, sessions, authorization codes, refresh tokens), through the `node-oidc-provider` DynamoDB adapter, with TTLs |
-| Personal access token | `PAT#<hash>` / `META` | owner, name, sites, scopes, expiry, last used |
+| Personal access token | `PAT#<hash>` / `META` | owner, name, sites (or `allSites`), scopes, expiry, last used |
 | Audit | `SITE#<id>` / `AUDIT#<ts>` | who, via which token, what, item — internal only |
 | Replay guard | `JTI#<jti>` | TTL = assertion `exp` |
 
@@ -280,7 +285,7 @@ Every tool checks the token's sites and scopes.
 | `post_message` | Reply on an item: `visibility` internal or client, `draft` true/false (the site's default applies) | reply / reply:client |
 | `set_status` | Change an item's status | status |
 | `create_item` | Raise a conversation or a decision (question, options, recommendation) | decide |
-| `create_site`, `add_site_origin`, `add_site_key`, `get_install_kit` (7 Nov 2026) | Put the widget on a site from its repository (plugin skill `install-sdk`): create a site the person owns (it joins the agent's grant), allow an origin, register a **public** site key (owner only; private keys refused), and read the tag, token-route contract and Node SDK URL (`/sdk/v1/annotatie-node.mjs`) | sites (ticked on consent by default) |
+| `create_site`, `add_site_origin`, `add_site_key`, `get_install_kit` (7 Nov 2026) | Put the widget on a site from its repository (plugin skill `install-sdk`): create a site the person owns (it joins the agent's grant, unless that already covers all sites), allow an origin, register a **public** site key (owner only; private keys refused), and read the tag, token-route contract and Node SDK URL (`/sdk/v1/annotatie-node.mjs`) | sites (ticked on consent by default) |
 | `link_items` | Link items (a decision to the reports it affects) | reply |
 
 **Untrusted content.** Every tool result that contains words written by a client or a snapshot wraps

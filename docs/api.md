@@ -47,10 +47,10 @@ Discovery: `BASE/.well-known/oauth-authorization-server`, `BASE/.well-known/open
 | `POST /api/sites/{s}/items/{i}/answer` | `{ option?, text? }` (one is required; `text` required when there are no options) → `Item` | member+ |
 | `GET /api/sites/{s}/items/{i}/capture/{file}` | `file` = `page`, `pageMarked`, `closeup` → `{ url }` (presigned GET, 5 min); `html` → the page copy as `text/html` (rendered by the portal only in `<iframe sandbox srcdoc>`) | viewer+ |
 | `GET /api/sites/{s}/log?before=` | → `{ events: LogEvent[] }` newest first | owner |
-| `GET /api/tokens` | → `{ tokens: PersonalAccessToken[] }` | any |
-| `POST /api/tokens` | `{ name, sites, scopes, expiresInDays (1-365) }` → `{ token: "ann_pat_…" (shown once), pat: PersonalAccessToken }` | any (sites must be the caller's, member+) |
+| `GET /api/tokens` | → `{ tokens: PersonalAccessToken[] }`. With `allSites: true`, `sites` is empty and not used | any |
+| `POST /api/tokens` | `{ name, sites, scopes, expiresInDays (1-365) }`, or `allSites: true` (the boolean) in place of `sites` for every site the caller belongs to, now and later → `{ token: "ann_pat_…" (shown once), pat: PersonalAccessToken }` | any (sites must be the caller's, member+; `allSites` needs member+ on at least one site) |
 | `DELETE /api/tokens/{id}` | → 204 | owner of the token |
-| `GET /api/agents` | → `{ agents: AgentGrant[] }` (OAuth-connected agent clients) | any |
+| `GET /api/agents` | → `{ agents: AgentGrant[] }` (OAuth-connected agent clients). `allSites: true` when the person ticked all their sites on the consent screen; `sites` is then empty and not used | any |
 | `DELETE /api/agents/{grantId}` | → 204 (revokes every token of that grant) | any (own) |
 | `GET /api/me/passkeys` | → `{ passkeys: Passkey[] }` | any |
 | `POST /api/me/passkeys/options` | → WebAuthn creation options (JSON) | any |
