@@ -41,7 +41,7 @@ export interface Annotatie {
 }
 
 let running: Widget | null = null;
-/** The start under way: another call meanwhile gets the same one, so two never draw two widgets. */
+/** The start under way. */
 let starting: Promise<Annotatie | null> | null = null;
 
 function ready(doc: Document): Promise<void> {
@@ -49,9 +49,21 @@ function ready(doc: Document): Promise<void> {
   return new Promise((r) => doc.addEventListener("DOMContentLoaded", () => r(), { once: true }));
 }
 
-/** Starts the widget. Resolves null (and draws nothing) when the host does not give a token. */
+/**
+ * Starts the widget. Resolves null (and draws nothing) when the host does not give a token. Called again while
+ * a start is under way, the later call counts: it may be for another person, so the earlier widget is stopped.
+ */
 export function start(options: StartOptions): Promise<Annotatie | null> {
-  return (starting ??= startOnce(options).finally(() => (starting = null)));
+  const before = starting;
+  const mine = before
+    ? before.then((w) => w?.stop(), () => undefined).then(() => startOnce(options))
+    : startOnce(options);
+  starting = mine;
+  const settled = () => {
+    if (starting === mine) starting = null;
+  };
+  mine.then(settled, settled);
+  return mine;
 }
 
 async function startOnce(options: StartOptions): Promise<Annotatie | null> {

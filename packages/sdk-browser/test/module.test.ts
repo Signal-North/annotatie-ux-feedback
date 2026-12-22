@@ -42,13 +42,29 @@ describe("the widget module", () => {
     vi.stubGlobal("fetch", async () => new Response("{}", { status: 500 }));
     const drawn = () => document.querySelectorAll('[data-rw="annotatie"]').length;
     const options = { siteId: "site_1", getToken: async () => ({ access_token: "t", expires_in: 300 }) };
-    const [first] = await Promise.all([start(options), start(options)]);
+    const [, second] = await Promise.all([start(options), start(options)]);
     expect(drawn()).toBe(1);
-    first!.stop();
+    second!.stop();
     expect(drawn()).toBe(0);
     // Settled: the next start is a new one.
     const again = await start(options);
     expect(drawn()).toBe(1);
     again!.stop();
+  });
+
+  it("a start for the next person, made while the last one's is under way, is the one that counts", async () => {
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
+      sent.push(new Headers(init?.headers).get("authorization") ?? "");
+      return new Response("{}", { status: 500 });
+    });
+    const as = (access_token: string) => ({ siteId: "site_1", getToken: async () => ({ access_token, expires_in: 300 }) });
+    const [, second] = await Promise.all([start(as("first")), start(as("second"))]);
+    expect(sent.at(-1)).toBe("Bearer second");
+    second!.stop();
+    // The next person may not report: nothing is left of the first.
+    const [, none] = await Promise.all([start(as("first")), start({ siteId: "site_1", getToken: async () => null })]);
+    expect(none).toBeNull();
+    expect(document.querySelectorAll('[data-rw="annotatie"]').length).toBe(0);
   });
 });

@@ -54,6 +54,20 @@ describe("TokenSource with a host getToken (bearer-session hosts)", () => {
     expect(await ts.get()).toBe("g2");
   });
 
+  it("once stopped it asks the host for nothing more, and drops an answer still on its way", async () => {
+    let asked = 0;
+    let answer!: () => void;
+    const held = new Promise<void>((r) => (answer = r));
+    const ts = new TokenSource({ url: "/x", getToken: async () => (asked++, await held, { access_token: "next-person", expires_in: 300 }), ...clock() });
+    const open = ts.get();
+    ts.stop();
+    answer();
+    await expect(open).rejects.toBeInstanceOf(SignInEnded);
+    await expect(ts.invalidate()).rejects.toBeInstanceOf(SignInEnded); // what a refused request does before it tries again
+    await expect(ts.get()).rejects.toBeInstanceOf(SignInEnded);
+    expect(asked).toBe(1);
+  });
+
   it("null means not permitted (SignInEnded); a throw means offline", async () => {
     const c = clock();
     await expect(new TokenSource({ url: "/x", getToken: async () => null, ...c }).get()).rejects.toBeInstanceOf(SignInEnded);

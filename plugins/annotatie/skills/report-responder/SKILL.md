@@ -28,6 +28,8 @@ Ids, numbers and one-word outcomes only — never users' words or page content.
 
 1. **Collect.** `get_changes` from the ledger's cursor. On the first run (no ledger), use `list_items` with
    `kind: "report"` and `status: "open"` for each covered site instead, then take a cursor from `get_changes`.
+   Do the same once for any site that joins later (a connection to "all my sites" gains them by itself): the
+   cursor is one for all sites, so it skips what happened there before.
    Keep the events on covered sites that are work:
    - `item.created` whose actor is a **user** (a new report),
    - `message.created` whose actor is a **user** (they replied on their thread),

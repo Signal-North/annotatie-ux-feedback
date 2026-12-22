@@ -79,6 +79,8 @@ export class TokenSource {
   }
 
   private refresh(): Promise<string> {
+    // Signed out: a request still open must not go again as whoever signs in next.
+    if (this.stopped) return Promise.reject(new SignInEnded(401));
     if (this.inflight) return this.inflight;
     this.inflight = this.fetchToken().finally(() => {
       this.inflight = null;
@@ -116,6 +118,7 @@ export class TokenSource {
   private accept(json: { access_token?: unknown; expires_in?: unknown }): string {
     if (typeof json.access_token !== "string" || typeof json.expires_in !== "number" || json.expires_in <= 0)
       throw new Error("token endpoint: unexpected response");
+    if (this.stopped) throw new SignInEnded(401);
     this.token = json.access_token;
     this.expiresAt = this.now() + json.expires_in * 1000;
     this.schedule(json.expires_in * 1000);

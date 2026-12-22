@@ -1011,13 +1011,14 @@ export class Widget {
   /** One changed report: which one (in the person's own words), what changed, the newest reply, and when. */
   private newsRowHtml(u: ReportUpdate, k: number, opened: boolean): string {
     const i = u.item;
-    const line = newsLine(u);
+    // Closed or reopened from here since: the row no longer asks for it.
+    const line = newsLine(u.status && u.status !== i.status ? { ...u, status: undefined } : u);
     const when = `${dateTime(u.at)}${opened ? " · Opened" : ""}`;
     const described = [`rw-nx-${k}`, u.latest ? `rw-nq-${k}` : "", `rw-nm-${k}`].filter(Boolean).join(" ");
-    return `<li><button type="button" class="rw-row rw-nrow" data-act="news-open" data-id="${esc(i.id)}" aria-label="${esc(`Report ${i.number}, ${line}`)}" aria-describedby="${described}">
+    return `<li><button type="button" class="rw-row rw-nrow" data-act="news-open" data-id="${esc(i.id)}" aria-label="${esc([`Report ${i.number}`, line].filter(Boolean).join(", "))}" aria-describedby="${described}">
       <span class="hd"><span class="nm">Report ${i.number}</span><span class="pg"> · ${esc(pageName(i))}</span></span><span class="stat">${statusTag(i.status, true)}</span>
       <span class="ex" id="rw-nx-${k}">${esc(splitTitle(i.title).text)}</span>
-      <span class="nw">${esc(line)}</span>${u.latest ? `<span class="qt" id="rw-nq-${k}">${esc(u.latest.body)}</span>` : ""}
+      ${line ? `<span class="nw">${esc(line)}</span>` : ""}${u.latest ? `<span class="qt" id="rw-nq-${k}">${esc(u.latest.body)}</span>` : ""}
       <span class="meta" id="rw-nm-${k}">${esc(when)}</span></button></li>`;
   }
 

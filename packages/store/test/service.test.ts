@@ -449,6 +449,25 @@ describe("membership", () => {
     expect(reads).toEqual([true]);
   });
 
+  it("the list of a person's sites is read strongly consistently too", async () => {
+    const { svc, other } = await withMember();
+    const reads: unknown[] = [];
+    beforeSend(svc, (c) => {
+      if (c.constructor.name === "QueryCommand") reads.push((c.input as { ConsistentRead?: boolean }).ConsistentRead);
+    });
+    await svc.mySites(other, false);
+    expect(reads).toEqual([true]);
+  });
+
+  it("a token without the read right gets no list, change or decision from any site", async () => {
+    const { svc, owner } = await setup();
+    const { token } = await svc.createToken(owner, { name: "Set-up only", allSites: true, scopes: ["sites"] });
+    const agent = (await svc.principalFromPat(token))!;
+    for (const list of [() => svc.mySites(agent), () => svc.changes(agent), () => svc.decisions(agent)]) {
+      await expect(list()).rejects.toMatchObject({ status: 403, code: "insufficient_scope" });
+    }
+  });
+
   it("a removal deletes both records or neither", async () => {
     const { svc, owner, site, other, both } = await withMember();
     await svc.removeMember(owner, site.id, other.userId);

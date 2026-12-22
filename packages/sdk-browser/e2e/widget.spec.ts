@@ -412,6 +412,20 @@ test("first use: the explanation shows once, and Start a report turns report mod
   await expect(other.getByRole("dialog")).toHaveCount(0);
 });
 
+test("updates: a report closed from them no longer asks to be checked", async ({ page, request }) => {
+  await seedUpdates(request);
+  await page.goto("/");
+  const updates = page.getByRole("dialog", { name: "Updates on your reports" });
+  await updates.getByRole("button", { name: "Report 5, Resolved: check it is sorted." }).click();
+  const thread = page.getByRole("dialog", { name: "Report 5" });
+  await thread.getByRole("button", { name: "It’s sorted: close the report" }).click();
+  await expect(thread.getByRole("button", { name: "It’s sorted: close the report" })).toHaveCount(0);
+  await thread.getByRole("button", { name: "All updates" }).click();
+  const row = updates.getByRole("button", { name: "Report 5", exact: true });
+  await expect(row).toContainText("Closed");
+  await expect(row).not.toContainText("check it is sorted");
+});
+
 test("updates: shown on the first page of a session, a report opened from them, and not shown again", async ({ page, context, request }) => {
   await seedUpdates(request);
   const checks = countChecks(page);

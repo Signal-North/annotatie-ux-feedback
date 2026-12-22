@@ -214,7 +214,8 @@ export class Service {
   // ------------------------------------------------------------------ sites
 
   async mySites(p: PersonPrincipal | AgentPrincipal, withCounts = true): Promise<Site[]> {
-    const links = await this.db.query<Rec & { role: Role }>(`USER#${p.userId}`, { prefix: "SITE#" });
+    if (p.kind === "agent" && !p.scopes.has("read")) throw new HttpError(403, "insufficient_scope", "This token lacks the read scope.");
+    const links = await this.db.query<Rec & { role: Role }>(`USER#${p.userId}`, { prefix: "SITE#", consistent: true });
     const out: Site[] = [];
     for (const l of links) {
       const siteId = l.sk.slice(5);
