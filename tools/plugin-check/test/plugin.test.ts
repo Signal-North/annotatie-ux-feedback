@@ -45,7 +45,7 @@ describe("marketplace and manifest", () => {
   it("connects to the Annotatie MCP server over HTTPS", () => {
     const s = json(join(plugin, ".mcp.json")).mcpServers.annotatie;
     expect(s.type).toBe("http");
-    expect(s.url).toBe("https://annotatie.consulteasy.co.uk/mcp");
+    expect(s.url).toBe("https://feedback.signalnorth.co.uk/mcp");
     expect(JSON.stringify(s)).not.toMatch(/token|secret|authorization/i);
   });
 
