@@ -19,6 +19,9 @@ const JWK = process.env.SITE_PUBLIC_JWK ? JSON.parse(process.env.SITE_PUBLIC_JWK
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const bundle = await build({ entryPoints: [entry], bundle: true, write: false, format: "iife", target: ["es2020"], platform: "browser", minify: false, legalComments: "none" });
 const WIDGET_JS = bundle.outputFiles[0].text;
+const moduleEntry = fileURLToPath(new URL("../src/module.ts", import.meta.url));
+const moduleBundle = await build({ entryPoints: [moduleEntry], bundle: true, write: false, format: "esm", target: ["es2020"], platform: "browser", minify: false, legalComments: "none" });
+const WIDGET_MJS = moduleBundle.outputFiles[0].text;
 
 let state;
 function reset() {
@@ -127,10 +130,14 @@ const server = createServer(async (req, res) => {
   cors(req, res);
   if (req.method === "OPTIONS") return json(res, 204);
   try {
-    // ---- the widget script, served from the API's own origin
+    // ---- the widget script and module, served from the API's own origin
     if (req.method === "GET" && url.pathname === "/sdk/v1/annotatie.js") {
       res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" });
       return res.end(WIDGET_JS);
+    }
+    if (req.method === "GET" && url.pathname === "/sdk/v1/annotatie-widget.mjs") {
+      res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" });
+      return res.end(WIDGET_MJS);
     }
 
     // ---- test hooks (not part of the contract)

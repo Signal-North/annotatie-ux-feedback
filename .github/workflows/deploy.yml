@@ -142,8 +142,9 @@ jobs:
           hdr=$(curl -s -o /dev/null -D - -X POST -H 'content-type: application/json' -d '{}' "$BASE/mcp")
           echo "$hdr" | grep -qi '^HTTP/[0-9.]* 401'
           echo "$hdr" | grep -qi 'www-authenticate: Bearer resource_metadata='
-          # P4: the widget script
+          # P4: the widget script, the widget module and the Node SDK
           curl -fsS -o /dev/null "$BASE/sdk/v1/annotatie.js"
+          curl -fsS -o /dev/null "$BASE/sdk/v1/annotatie-widget.mjs"
           curl -fsS -o /dev/null "$BASE/sdk/v1/annotatie-node.mjs"
           # Origin lock (origin_lock): the raw execute-api endpoint refuses what did not come through CloudFront
           if [ "$ORIGIN_LOCK" = "true" ]; then

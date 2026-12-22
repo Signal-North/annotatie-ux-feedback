@@ -3,8 +3,8 @@
 // Usage: node scripts/smoke-headers.mjs <base url> <response_headers.json>
 // The JSON is `tofu output -json response_headers` from infra/live: { static: {...}, sdk: {...} }.
 //
-// The portal path must carry every header of the static set, exactly. The SDK script is fetched as a
-// cross-origin request (with an Origin header) and must carry the headers sent on every SDK response:
+// The portal path must carry every header of the static set, exactly. The SDK script and module are each
+// fetched as a cross-origin request (with an Origin header) and must carry the headers sent on every SDK response:
 // Access-Control-Allow-Origin, nosniff and HSTS. Access-Control-Allow-Methods and -Headers are left out:
 // a response-headers policy sends them only on preflight responses, the function on every response.
 
@@ -49,6 +49,7 @@ async function main() {
   const checks = [
     { url: `${base}/board/`, expected: sets.static, headers: {} },
     { url: `${base}/sdk/v1/annotatie.js`, expected: sdkExpected, headers: { origin: "https://example.com" } },
+    { url: `${base}/sdk/v1/annotatie-widget.mjs`, expected: sdkExpected, headers: { origin: "https://example.com" } },
   ];
   let failed = false;
   for (const c of checks) {

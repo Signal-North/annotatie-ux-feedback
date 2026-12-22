@@ -15,6 +15,9 @@
 //
 // The token route runs behind the fixture's own "session": the page sets a cookie, and
 // /annotatie/token answers 403 without it, as a real host's session check would.
+//
+// /static is the other kind of host: a static page with no widget tag and no cookie. Its sign-in is a bearer
+// token held in the page, which imports the widget module and gets its token from /host-api/annotatie-token.
 import { createServer } from "node:http";
 import { annotatieTag, createTokenHandler, generateSiteKey, publicJwkFor, thumbprint } from "@annotatie/sdk-server-node";
 
@@ -38,6 +41,16 @@ const tokenHandler = createTokenHandler({
   kid,
   privateKey: pem,
   getUser: (req) => (/(?:^|;\s*)fixture_session=signed-in(?:;|$)/.test(req.headers.cookie ?? "") ? USER : null),
+});
+
+// The static site's API: the same exchange, behind its own check of the caller's bearer token.
+const SESSIONS = { "Bearer session-ellis": USER, "Bearer session-mika": { id: "u-mika", name: "Mika Tarrowby" } };
+const apiTokenHandler = createTokenHandler({
+  base: BASE,
+  siteId: SITE,
+  kid,
+  privateKey: pem,
+  getUser: (req) => SESSIONS[req.headers.authorization ?? ""] ?? null,
 });
 
 const tag = annotatieTag({ base: BASE, siteId: SITE, tokenUrl: "/annotatie/token", theme: process.env.ANNOTATIE_THEME === "race-officials" ? "race-officials" : "neutral", buildId: "fixture-1" });
@@ -76,6 +89,22 @@ const settings = `
   <p class="lead">A second view, reached without reloading the page.</p>
   <div class="acts"><button type="button" id="notify">Notification settings</button></div>
   <p><a href="/" data-spa>Back to the register</a></p>`;
+
+const staticSignIn = `<script>
+  let widget = null;
+  async function signIn(session) {
+    const { start } = await import("${BASE}/sdk/v1/annotatie-widget.mjs");
+    const getToken = async () => {
+      const res = await fetch("/host-api/annotatie-token", { headers: { authorization: "Bearer " + session } });
+      if (res.status === 401 || res.status === 403) return null;
+      if (!res.ok) throw new Error("token route answered " + res.status);
+      return res.json();
+    };
+    widget = await start({ siteId: "${SITE}", getToken });
+    return widget !== null;
+  }
+  function signOut() { widget.stop(); widget = null; }
+</script>`;
 
 const page = (path) => `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -116,12 +145,17 @@ const page = (path) => `<!doctype html>
   window.fixtureClicks = 0;
   document.addEventListener("click", () => { window.fixtureClicks++; });
 </script>
-${tag}
+${path === "/static" ? staticSignIn : tag}
 </body></html>`;
 
 const server = createServer((req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
   if (url.pathname === "/annotatie/token") return void tokenHandler(req, res);
+  if (url.pathname === "/host-api/annotatie-token") return void apiTokenHandler(req, res);
+  if (url.pathname === "/static") {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+    return res.end(page(url.pathname));
+  }
   if (url.pathname === "/logo.svg") {
     res.writeHead(200, { "content-type": "image/svg+xml", "cache-control": "max-age=60" });
     return res.end(LOGO);

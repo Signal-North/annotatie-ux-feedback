@@ -3,6 +3,7 @@
 //   dist/static/                      files served from the static bucket via CloudFront
 //     board/                          the portal (apps/portal, Vite build)
 //     sdk/v1/annotatie.js             the widget (packages/sdk-browser)
+//     sdk/v1/annotatie-widget.mjs     the widget as a module, for static sites
 //     sdk/v1/annotatie-node.mjs       the Node SDK as one file (packages/sdk-server-node)
 import { build } from "esbuild";
 import { lambdaOptions } from "./lambda-options.mjs";
@@ -35,6 +36,16 @@ if (existsSync("packages/sdk-browser/src/index.ts")) {
     platform: "browser",
     target: ["es2020"],
     format: "iife",
+    minify: true,
+    legalComments: "none",
+  });
+  await build({
+    entryPoints: ["packages/sdk-browser/src/module.ts"],
+    outfile: "dist/static/sdk/v1/annotatie-widget.mjs",
+    bundle: true,
+    platform: "browser",
+    target: ["es2020"],
+    format: "esm",
     minify: true,
     legalComments: "none",
   });

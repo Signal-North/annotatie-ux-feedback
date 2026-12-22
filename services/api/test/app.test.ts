@@ -265,7 +265,7 @@ describe("a report on a large part", () => {
     const site = (await call("POST", "/api/sites", { token: tok, body: { name: "Big Pane", origins: [SHOP] } })).body;
     const wt = await widgetTok(site.id);
     // The widget names a part by its words, cut at 500 characters.
-    const words = "Back to the action log World Sailing Championships ".repeat(12).slice(0, 500);
+    const words = "Back to the list of everything you have saved here ".repeat(12).slice(0, 500);
     const created = await call("POST", "/api/w/items", {
       token: wt,
       origin: SHOP,
@@ -283,6 +283,75 @@ describe("a report on a large part", () => {
     expect(created.status).toBe(201);
     const { item } = (await call("GET", `/api/sites/${site.id}/items/${created.body.item.id}`, { token: tok })).body;
     expect(item.capture.part.name).toBe(words.slice(0, 300));
+  });
+});
+
+describe("the fields the widget fills in by itself", () => {
+  type Sent = { page?: object; context?: object; part?: object };
+  let tok: string;
+  let siteId: string;
+  beforeAll(async () => {
+    tok = await portal();
+    siteId = (await call("POST", "/api/sites", { token: tok, body: { name: "Long Words", origins: [SHOP] } })).body.id;
+  });
+  const send = async (over: Sent) =>
+    call("POST", "/api/w/items", {
+      token: await widgetTok(siteId),
+      origin: SHOP,
+      body: {
+        body: "The list is empty",
+        page: { url: `${SHOP}/list`, path: "/list", ...over.page },
+        capture: { context: { url: `${SHOP}/list`, method: "dom", ...over.context }, part: { selector: "main", box: {}, ...over.part }, files: {} },
+      },
+    });
+  const stored = async (over: Sent) => {
+    const r = await send(over);
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    return (await call("GET", `/api/sites/${siteId}/items/${r.body.item.id}`, { token: tok })).body.item;
+  };
+  const long = "x".repeat(1000);
+
+  it.each([
+    ["page.title", { page: { title: long } }, 300],
+    ["page.route", { page: { route: long } }, 200],
+    ["capture.context.title", { context: { title: long } }, 300],
+    ["capture.context.route", { context: { route: long } }, 200],
+    ["capture.context.userAgent", { context: { userAgent: long } }, 500],
+    ["capture.part.role", { part: { role: long } }, 60],
+    ["capture.part.name", { part: { name: long.slice(0, 500) } }, 300],
+  ] as Array<[string, Sent, number]>)("%s over its limit is cut, and the report is taken", async (field, over, max) => {
+    const item = await stored(over);
+    expect(field.split(".").reduce((o, k) => o[k], item)).toBe("x".repeat(max));
+  });
+
+  it("a cut never leaves half a character", async () => {
+    expect((await stored({ page: { title: `${"x".repeat(299)}😀 and more` } })).page.title).toBe("x".repeat(299));
+  });
+
+  it.each([
+    ["page.title", { page: { title: 7 } }],
+    ["capture.context.title", { context: { title: 7 } }],
+    ["capture.part.name", { part: { name: 7 } }],
+  ] as Array<[string, Sent]>)("%s of the wrong type is refused", async (_field, over) => {
+    const r = await send(over);
+    expect(r.status).toBe(400);
+    expect(r.body.error).toBe("invalid_request");
+  });
+
+  it("a blank part name is left out", async () => {
+    expect((await stored({ part: { name: "   " } })).capture.part).not.toHaveProperty("name");
+  });
+
+  it.each([
+    ["page.url", { page: { url: `${SHOP}/${"x".repeat(2000)}` } }],
+    ["page.path", { page: { path: `/${"x".repeat(2000)}` } }],
+    ["capture.context.url", { context: { url: `${SHOP}/${"x".repeat(2000)}` } }],
+    ["capture.context.buildId", { context: { buildId: long } }],
+    ["capture.part.selector", { part: { selector: "x".repeat(2001) } }],
+  ] as Array<[string, Sent]>)("%s is never cut: over its limit it is refused", async (_field, over) => {
+    const r = await send(over);
+    expect(r.status).toBe(400);
+    expect(r.body.error).toBe("too_long");
   });
 });
 

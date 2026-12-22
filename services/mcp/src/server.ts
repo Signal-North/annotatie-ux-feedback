@@ -220,7 +220,7 @@ export function createMcpServer(p: AgentPrincipal, { svc, captures, baseUrl }: M
     "get_install_kit",
     {
       description:
-        "Everything needed to put the widget on a site: its id, allowed origins, the script tag, the host token route contract and the Node SDK's URL. Read-only.",
+        "Everything needed to put the widget on a site: its id, allowed origins, the script tag, the host token route contract, the Node SDK's URL and the module for static sites. Read-only.",
       inputSchema: { site },
       annotations: { readOnlyHint: true },
     },
@@ -237,6 +237,13 @@ export function createMcpServer(p: AgentPrincipal, { svc, captures, baseUrl }: M
           path: "GET /annotatie/token (same origin as the page, behind the host's own sign-in)",
           returns: '{ "access_token": "...", "expires_in": 300 } with Cache-Control: no-store, or 401/403 for anyone who may not report',
           how: `Sign a 60-second EdDSA JWS (header alg EdDSA, typ JWT, kid) with claims iss=<site_id>, sub=<host user id>, name, email (optional), aud=${baseUrl}/oauth/token, iat, exp=iat+60, jti (random), then POST grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=<jws> to ${baseUrl}/oauth/token and return its access_token and expires_in.`,
+        },
+        static_site: {
+          when: "No server-rendered pages, and the sign-in is a bearer token held in the browser: use this in place of the script tag.",
+          module_url: `${baseUrl}/sdk/v1/annotatie-widget.mjs`,
+          example: `const { start } = await import("${baseUrl}/sdk/v1/annotatie-widget.mjs");\nstart({ siteId: "${s.id}", getToken });`,
+          get_token:
+            "An async function that calls your own API with the person's session. That route does what host_token_route.how says, behind the API's own sign-in. Return its { access_token, expires_in }; return null on 401 or 403 (nothing is drawn); throw when the API could not be reached. start resolves to null or to an object whose stop() removes the widget: call it on sign out.",
         },
         rules: [
           "Emit the script tag only for signed-in users the host permits to report; everyone else's page carries no trace of Annotatie.",
@@ -371,13 +378,13 @@ export function createMcpServer(p: AgentPrincipal, { svc, captures, baseUrl }: M
     "get_changes",
     {
       description:
-        "Everything that changed on your sites since a cursor: new reports and messages, drafts published or rejected, statuses, questions asked, answered or withdrawn. Save the cursor and pass it next time.",
+        "Everything that changed on your sites since a cursor: new reports and messages, drafts published or rejected, statuses, questions asked, answered or withdrawn. via says how each was made: portal, agent, token or widget. Save the cursor and pass it next time.",
       inputSchema: { since: z.string().optional().describe("The cursor from the last call; omit for everything."), limit: z.number().int().min(1).max(500).optional() },
       annotations: { readOnlyHint: true },
     },
     run(async (a) => {
       const { events, cursor } = await svc.changes(p, a.since, a.limit ?? 100);
-      return json({ cursor, events: events.map((e) => ({ id: e.id, at: e.at, type: e.type, site: e.siteId, item: e.itemId, message: e.messageId, actor: e.actor, detail: e.detail })) });
+      return json({ cursor, events: events.map((e) => ({ id: e.id, at: e.at, type: e.type, site: e.siteId, item: e.itemId, message: e.messageId, actor: e.actor, via: e.via?.kind, detail: e.detail })) });
     }),
   );
 

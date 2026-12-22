@@ -193,6 +193,32 @@ describe("tools", () => {
   });
 });
 
+describe("how each change was made", () => {
+  it("get_changes says portal, token, agent or widget, and nothing else about the client", async () => {
+    const jo = await person(svc, "Jo Marlowe");
+    const site = (await svc.createSite(jo, { name: "Via", origins: ["https://via.example.com"] })).id;
+    const report = await svc.createReport(widgetUser(site), { body: "The menu is cut off", page });
+    const pat = (await svc.createToken(jo, { name: "Nightly token", sites: [site], scopes: ["read", "reply", "decide"] })).token;
+    await svc.recordGrant(jo.userId, { grantId: "g-via", clientId: "client-via-1", clientName: "Terminal client", sites: [site], scopes: ["read", "reply"] });
+    const jwt = await signMcp({ sub: jo.userId, gid: "g-via", client_id: "client-via-1" });
+    const note = { site, item: report.id, body: "Looking", visibility: "internal" };
+    const byPerson = (await svc.postMessage(jo, site, report.id, { body: "Looking", visibility: "internal" })).id;
+    const byToken = data(await call(pat, "post_message", note)).message.id;
+    const byAgent = data(await call(jwt, "post_message", note)).message.id;
+    await call(pat, "ask_reviewer", { site, question: "Ship it?", context: "Green.", blocking: false, asker: { name: "lead", session: "SESSION-9" } });
+    const unknown = await svc.log(site, "item.updated", { ...jo, via: undefined } as unknown as PersonPrincipal, { itemId: report.id });
+
+    const { events } = data(await call(pat, "get_changes")) as { events: Array<{ id: string; type: string; message?: string; via?: string }> };
+    const via = (message: string) => events.find((e) => e.message === message)!.via;
+    expect(via(byPerson)).toBe("portal");
+    expect(via(byToken)).toBe("token");
+    expect(via(byAgent)).toBe("agent");
+    expect(events.find((e) => e.type === "item.created")!.via).toBe("widget");
+    expect(events.find((e) => e.id === unknown.id)).not.toHaveProperty("via");
+    expect(JSON.stringify(events)).not.toMatch(/Nightly token|Terminal client|client-via-1|pat:|SESSION-9|clientName|clientId|session/);
+  });
+});
+
 describe("site setup (the sites permission)", () => {
   const pub = { kty: "OKP" as const, crv: "Ed25519" as const, x: "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo" };
 
@@ -211,6 +237,32 @@ describe("site setup (the sites permission)", () => {
     const kit = data(await call(tok2, "get_install_kit", { site: made.site.id }));
     expect(kit.script_tag).toBe(`<script src="${BASE}/sdk/v1/annotatie.js" data-site="${made.site.id}" data-token-url="/annotatie/token" async></script>`);
     expect(kit.node_sdk.url).toBe(`${BASE}/sdk/v1/annotatie-node.mjs`);
+  });
+
+  it("the kit has an entry for static sites, and every other field as it was", async () => {
+    const { static_site, ...rest } = data(await call(fullPat, "get_install_kit", { site: siteId }));
+    expect(rest).toEqual({
+      site_id: siteId,
+      name: "Acme Shop",
+      origins: ["https://shop.example.com"],
+      annotatie_base: BASE,
+      script_tag: `<script src="${BASE}/sdk/v1/annotatie.js" data-site="${siteId}" data-token-url="/annotatie/token" async></script>`,
+      node_sdk: { url: `${BASE}/sdk/v1/annotatie-node.mjs`, note: "One file, node:crypto only, no dependencies. Vendor it into the host's repository." },
+      host_token_route: {
+        path: "GET /annotatie/token (same origin as the page, behind the host's own sign-in)",
+        returns: '{ "access_token": "...", "expires_in": 300 } with Cache-Control: no-store, or 401/403 for anyone who may not report',
+        how: `Sign a 60-second EdDSA JWS (header alg EdDSA, typ JWT, kid) with claims iss=<site_id>, sub=<host user id>, name, email (optional), aud=${BASE}/oauth/token, iat, exp=iat+60, jti (random), then POST grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=<jws> to ${BASE}/oauth/token and return its access_token and expires_in.`,
+      },
+      rules: [
+        "Emit the script tag only for signed-in users the host permits to report; everyone else's page carries no trace of Annotatie.",
+        "The private key lives only in the host's secret store or an untracked .env, never in a committed file.",
+        `If the host sends a Content-Security-Policy: script-src and connect-src need ${BASE}; connect-src and img-src also need the Annotatie captures bucket (screenshots upload there).`,
+      ],
+    });
+    expect(static_site.module_url).toBe(`${BASE}/sdk/v1/annotatie-widget.mjs`);
+    expect(static_site.example).toBe(`const { start } = await import("${BASE}/sdk/v1/annotatie-widget.mjs");\nstart({ siteId: "${siteId}", getToken });`);
+    expect(static_site.get_token).toMatch(/\{ access_token, expires_in \}/);
+    expect(static_site.get_token).toMatch(/null on 401 or 403/);
   });
 
   it("refuses without the sites permission, a private key, and keys on a site the agent's person doesn't own", async () => {

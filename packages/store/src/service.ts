@@ -35,6 +35,7 @@ import {
   type Via,
   type Visibility,
   canPublish,
+  cutStr,
   decideMessageState,
   newId,
   normaliseOrigin,
@@ -1506,7 +1507,7 @@ function parsePage(v: unknown): Item["page"] {
   } catch {
     throw new HttpError(400, "invalid_request", "page.url must be a URL.");
   }
-  return { url, path, title: str(o.title, "page.title", 300, true), route: str(o.route, "page.route", 200, true) };
+  return { url, path, title: cutStr(o.title, "page.title", 300), route: cutStr(o.route, "page.route", 200) };
 }
 
 function parseAnchor(v: unknown): Item["anchor"] {
@@ -1541,12 +1542,12 @@ function parseCaptureIntent(v: unknown): Capture | undefined {
   const sc = (ctx.scroll ?? {}) as Record<string, unknown>;
   const context = {
     url: reqStr(ctx.url, "capture.context.url", 2000),
-    route: str(ctx.route, "route", 200, true),
-    title: str(ctx.title, "title", 300, true),
+    route: cutStr(ctx.route, "route", 200),
+    title: cutStr(ctx.title, "title", 300),
     viewport: { width: n(vp.width), height: n(vp.height) },
     devicePixelRatio: n(ctx.devicePixelRatio) || 1,
     scroll: { x: n(sc.x), y: n(sc.y) },
-    userAgent: str(ctx.userAgent, "userAgent", 500, true),
+    userAgent: cutStr(ctx.userAgent, "userAgent", 500),
     buildId: str(ctx.buildId, "buildId", 100, true),
     capturedAt: str(ctx.capturedAt, "capturedAt", 40, true) ?? new Date().toISOString(),
     method: method as "dom" | "screen" | "none",
@@ -1566,8 +1567,8 @@ function parseCaptureIntent(v: unknown): Capture | undefined {
       selector: reqStr(pr.selector, "part.selector", 2000),
       label: str(pr.label, "part.label", 300, true),
       box: { page: rect(box.page), screenshot: rect(box.screenshot) },
-      role: str(pr.role, "part.role", 60, true),
-      name: typeof pr.name === "string" ? pr.name.slice(0, 300) : undefined,
+      role: cutStr(pr.role, "part.role", 60),
+      name: cutStr(pr.name, "part.name", 300),
       text: typeof pr.text === "string" ? pr.text.slice(0, 500) : undefined,
       outerHTML: typeof pr.outerHTML === "string" ? pr.outerHTML.slice(0, 8192) : undefined,
       ancestors: Array.isArray(pr.ancestors) ? pr.ancestors.slice(0, 30).map((a) => String(a).slice(0, 200)) : undefined,

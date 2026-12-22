@@ -24,7 +24,7 @@ async function openWidget(page: Page) {
 }
 
 async function state(request: import("@playwright/test").APIRequestContext) {
-  return (await request.get(`${API}/__test/state`)).json() as Promise<{ items: Array<{ id: string; number: number; status: string; capture: { confirmed: boolean; files: Record<string, { size: number }>; context: { method: string; masked?: { fields: number; elements: number } }; part?: { selector: string; label: string; outerHTML?: string } } }>; objects: string[]; users: Record<string, { toldAt: string; introAt: string | null }> }>;
+  return (await request.get(`${API}/__test/state`)).json() as Promise<{ items: Array<{ id: string; number: number; status: string; reporter: { id: string; name: string }; capture: { confirmed: boolean; files: Record<string, { size: number }>; context: { method: string; masked?: { fields: number; elements: number } }; part?: { selector: string; label: string; outerHTML?: string } } }>; objects: string[]; users: Record<string, { toldAt: string; introAt: string | null }> }>;
 }
 
 test("report a part with its capture, see the pin, open the thread and reply", async ({ page, request }) => {
@@ -231,6 +231,67 @@ test("a site in privacy mode: the form says no picture goes, and none does", asy
 test("without a token from the host, nothing is drawn", async ({ page, context }) => {
   await context.route("**/annotatie/token", (route) => route.fulfill({ status: 403, body: '{"error":"forbidden"}' }));
   await page.goto("/");
+  await page.waitForTimeout(1000);
+  await expect(page.locator('[data-rw="annotatie"]')).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Report/ })).toHaveCount(0);
+});
+
+test("the Send report button stays inside the window when the screenshot arrives", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop-1280", "on a phone the card is a bottom sheet");
+  const report = await openWidget(page);
+  await report.click();
+  await page.locator("#export").click();
+  const panel = page.getByRole("dialog", { name: "New report" });
+  await expect(panel.getByText(/^A screenshot and a copy of this page, [\d.]+ (KB|MB)$/)).toBeVisible({ timeout: 30_000 });
+  await expect(panel.locator(".thumb img")).toBeVisible();
+  const send = (await panel.getByRole("button", { name: "Send report" }).boundingBox())!;
+  expect(send.y).toBeGreaterThanOrEqual(0);
+  expect(send.y + send.height).toBeLessThanOrEqual(800);
+  expect(send.x).toBeGreaterThanOrEqual(0);
+  expect(send.x + send.width).toBeLessThanOrEqual(1280);
+});
+
+// ---------------------------------------------------------------- the module, on a static page with a bearer sign-in
+
+type StaticPage = { signIn(session: string): Promise<boolean>; signOut(): void };
+const signIn = (page: Page, session: string) => page.evaluate((s) => (window as unknown as StaticPage).signIn(s), session);
+
+async function sendReport(page: Page, comment: string) {
+  await page.getByRole("button", { name: /^Report, / }).click();
+  await page.locator("#export").click();
+  const panel = page.getByRole("dialog", { name: "New report" });
+  await panel.getByLabel("Comment").fill(comment);
+  await panel.getByRole("button", { name: "Send report" }).click();
+  await expect(panel.getByText(/^Report \d+ sent$/)).toBeVisible();
+}
+
+test("the module: a static page with a bearer sign-in sends a report, and stop then start changes the person", async ({ page, request }) => {
+  await page.goto("/static");
+  const host = page.locator('[data-rw="annotatie"]');
+  await expect(host).toHaveCount(0);
+  expect(await signIn(page, "session-ellis")).toBe(true);
+  await sendReport(page, "Export this list opened nothing.");
+  await expect.poll(async () => (await state(request)).items[0]?.capture.confirmed, { timeout: 15_000 }).toBe(true);
+
+  // Signed out, with report mode on and the card open: all of it goes, and the page works again.
+  await page.evaluate(() => (window as unknown as StaticPage).signOut());
+  await expect(host).toHaveCount(0);
+  const clicks = () => page.evaluate(() => (window as unknown as { fixtureClicks: number }).fixtureClicks);
+  const before = await clicks();
+  await page.locator("#export").click();
+  expect(await clicks()).toBe(before + 1);
+
+  expect(await signIn(page, "session-mika")).toBe(true);
+  await expect(host).toHaveCount(1);
+  await sendReport(page, "It opens nothing for me either.");
+  expect((await state(request)).items.map((i) => i.reporter.name)).toEqual(["Ellis Varnholt", "Mika Tarrowby"]);
+});
+
+test("the module draws nothing when getToken returns null or throws", async ({ page }) => {
+  await page.goto("/static");
+  expect(await signIn(page, "session-unknown")).toBe(false);
+  await page.route("**/host-api/annotatie-token", (route) => route.abort());
+  expect(await signIn(page, "session-ellis")).toBe(false);
   await page.waitForTimeout(1000);
   await expect(page.locator('[data-rw="annotatie"]')).toHaveCount(0);
   await expect(page.getByRole("button", { name: /^Report/ })).toHaveCount(0);

@@ -58,12 +58,70 @@ site's display name. Offer your findings as the recommended option.
   `Cache-Control: no-store`. `getUser` returns `{ id, name, email? }` for people who may report and `null` for
   everyone else (403).
 - **The tag**, emitted on the server only for permitted users: `annotatieTag({ siteId })` or the kit's
-  `script_tag`. A single-page app whose session is a bearer token rather than a cookie bundles the widget
-  (`start({ siteId, getToken })`) with a `getToken` that calls its own server route.
+  `script_tag`. A static site or single-page app whose session is a bearer token rather than a cookie: see
+  "Static sites" below.
 
 **Other stacks** (PHP/Laravel, Python, Ruby, Go and so on): implement the kit's `host_token_route.how` with the
 language's own crypto and HTTP client (a 60-second EdDSA JWS with the listed claims, POSTed as a
 `jwt-bearer` grant), and print the kit's script tag in the main layout for permitted users only.
+
+Python, with PyJWT and `cryptography` (check both are already in the host's dependencies). Call it from the
+token route once the host's own sign-in check has passed, and send the result with `Cache-Control: no-store`:
+
+```python
+import base64, json, os, time, urllib.parse, urllib.request, uuid
+
+import jwt  # PyJWT, with cryptography installed for EdDSA
+
+BASE = "https://annotatie.consulteasy.co.uk"  # the kit's annotatie_base
+
+
+def annotatie_token(user_id, name, email=None):
+    now = int(time.time())
+    claims = {
+        "iss": os.environ["ANNOTATIE_SITE_ID"],
+        "sub": str(user_id),
+        "name": name,
+        "aud": f"{BASE}/oauth/token",
+        "iat": now,
+        "exp": now + 60,
+        "jti": str(uuid.uuid4()),
+    }
+    if email:
+        claims["email"] = email
+    private_key = base64.b64decode(os.environ["ANNOTATIE_SITE_KEY"])  # the PEM, base64 in the secret store
+    assertion = jwt.encode(claims, private_key, algorithm="EdDSA", headers={"kid": os.environ["ANNOTATIE_SITE_KID"]})
+    form = urllib.parse.urlencode({
+        "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+        "assertion": assertion,
+    }).encode()
+    with urllib.request.urlopen(f"{BASE}/oauth/token", data=form, timeout=10) as res:
+        token = json.load(res)
+    return {"access_token": token["access_token"], "expires_in": token["expires_in"]}
+```
+
+**Static sites** (no server-rendered pages; the sign-in is a bearer token held in the browser and the API is
+separate). Use the kit's `static_site` in place of the script tag:
+
+- **The token route lives in the site's own API**, behind that API's existing sign-in check and the role that
+  may report: 401 or 403 for everyone else. The API must already allow the site's origin (CORS); add nothing
+  wider for this route.
+- **The page** imports the module once the person has signed in, and calls `stop()` when they sign out:
+
+  ```js
+  const { start } = await import("<annotatie_base>/sdk/v1/annotatie-widget.mjs");
+  const widget = await start({ siteId, getToken }); // null, and nothing drawn, when they may not report
+  // on sign out: widget?.stop();
+  ```
+
+  `getToken` calls the token route with the person's session and returns its `{ access_token, expires_in }`,
+  or `null` on 401 or 403.
+- **The site id is set only in the builds that should have the widget** (staging, for example). With no site id
+  the page does not import the module, so any other build loads nothing.
+
+**What testers can see of each other:** everyone who can report on a site can see the others' reports and page
+pictures. Where a page shows something only some of them may see, put `data-annotatie-mask` on that element: it
+is left blank in pictures and page copies.
 
 **CSP:** if the host sends one, add the kit's origins to `script-src`, `connect-src` and `img-src` exactly as
 its `rules` say. Nothing else: the widget draws inside a closed shadow root.

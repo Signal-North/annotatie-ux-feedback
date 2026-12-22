@@ -98,8 +98,9 @@ annotatie/                                   one repository, one version line
   docs/                 install guides per stack, threat model, MCP tool reference
 ```
 
-The browser SDK has **no runtime dependencies** and is shipped two ways: as a script served by the
-platform (`/sdk/v1/annotatie.js`), and as an npm package for hosts that bundle. Hosts that care about
+The browser SDK has **no runtime dependencies** and is shipped three ways: as a script served by the
+platform (`/sdk/v1/annotatie.js`), as a module served beside it (`/sdk/v1/annotatie-widget.mjs`) for static
+sites that start it themselves, and as an npm package for hosts that bundle. Hosts that care about
 detection (§4.1) use the served script.
 
 ### 4.1 Detachable and undetectable on the host site
