@@ -238,6 +238,34 @@ describe("a site in privacy mode", () => {
   });
 });
 
+describe("a part with a long accessible name", () => {
+  // A part with no aria-label is named by its text (sdk-browser anchor.ts accessibleName), so a block of a
+  // data-dense page gives a name of hundreds of characters. The widget sent up to 500 and the server refused
+  // anything over 300, so the whole report failed with "Something went wrong on the server" (CIS staging,
+  // 22 Dec 2026). Like the part's text, outerHTML and ancestors, the name is now trimmed and kept, never refused.
+  it("is trimmed to 300 characters and the report is taken", async () => {
+    const tok = await portal();
+    const site = (await call("POST", "/api/sites", { token: tok, body: { name: "Busy Shop", origins: [SHOP] } })).body;
+    const name = "Boat 7 NZL 3rd 1.2 kn faster ".repeat(20).trim();
+    expect(name.length).toBeGreaterThan(500);
+    const r = await call("POST", "/api/w/items", {
+      token: await widgetTok(site.id),
+      origin: SHOP,
+      body: {
+        body: "The gap column is wrong",
+        page: { url: `${SHOP}/race/1`, path: "/race/1" },
+        capture: {
+          context: { url: `${SHOP}/race/1`, viewport: { width: 1440, height: 900 }, method: "dom" },
+          part: { selector: "main > section", label: "region “Boat 7 NZL …”", name: name.slice(0, 500), text: name.slice(0, 500), box: {} },
+          files: { page: { size: 10 } },
+        },
+      },
+    });
+    expect(r.status).toBe(201);
+    expect(r.body.item.capture.part.name).toBe(name.slice(0, 300).trim());
+  });
+});
+
 describe("page copy sanitising (server side)", () => {
   it("removes scripts, handlers, javascript: and data:text/html URLs, frames and base", () => {
     const dirty = `<!doctype html><html><head><base href="https://evil/"><meta http-equiv="refresh" content="0;url=https://evil"><link rel="stylesheet" href="https://evil/x.css"><script>alert(1)</script></head>
