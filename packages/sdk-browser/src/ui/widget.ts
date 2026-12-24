@@ -1,7 +1,7 @@
 // RW-1 (approved 3 Nov 2026) with amendment RW-1a (the capture, approved 6 Nov 2026), built as a
 // host-page overlay inside a closed shadow root. Copy is the prototypes' own; every string that came
 // from the page or the API is escaped before it is drawn.
-import type { Anchor, CaptureFile, Item, Message, PageRef } from "@annotatie/core";
+import type { Anchor, CaptureFile, Item, Message, PageRef, ReportUpdate, WidgetUpdates } from "@annotatie/core";
 import { buildAnchor, findAnchor, isWidgetNode, pageWords, pickPart, readableLabel, SELECTABLE } from "../anchor.js";
 import { ApiError, type Api, type Me } from "../api.js";
 import { NO_CAPTURE_WORDS } from "@annotatie/core/page-copy";
@@ -11,13 +11,15 @@ import { asAt, dateOnly, dateTime, esc, initials, plural, size, thousands } from
 import { watchDom, watchUrl, type Watcher } from "../spa.js";
 import { uploadCapture } from "../upload.js";
 import { mi, oi, si } from "./icons.js";
-import { isResolved, listOrder, makeTitle, pageName, samePath, splitTitle, STATUS, statusTag, toneOf, TYPES, type ReportType } from "./model.js";
+import { changedLine, isResolved, listOrder, makeTitle, newsLine, pageName, samePath, splitTitle, STATUS, statusTag, toneOf, TYPES, updateOrder, type ReportType } from "./model.js";
 import { STYLES } from "./styles.js";
 import { themeCss, type ThemeName } from "./theme.js";
 
 export const MAX_BODY = 5000;
 const SHOT_GRACE_MS = 3000;
 const OPEN_KEY = "annotatie:open";
+/** Session storage: the check for updates is done in this tab, for this person (site id + a hash of their id). */
+const TOLD_KEY = "annotatie:told:";
 
 export interface WidgetConfig {
   api: Api;
@@ -64,7 +66,10 @@ interface ThreadState {
   messages?: Message[];
   load: "loading" | "ready" | "error" | "error-again";
   failures: number;
-  back: boolean;
+  /** Where its back link goes: none, the Reports panel, or the updates. */
+  back: false | "list" | "updates";
+  /** Opened from the updates: messages from others after this time are marked New. */
+  newSince?: string;
   reply: string;
   sub: "" | "invalid" | "toolong" | "sent" | Failure;
   replyFailures: number;
@@ -74,6 +79,21 @@ interface ThreadState {
   reopened?: boolean;
   thumbUrl?: string;
   length?: number;
+}
+
+/** The first-use dialogue: shown once per person per site, to someone who has sent no report there. */
+interface IntroState {
+  kind: "intro";
+}
+
+/** "Updates on your reports", kept for the page view so a thread opened from it can come back. */
+interface UpdatesState {
+  kind: "updates";
+  data: WidgetUpdates;
+  /** Reports opened from it on this page view. */
+  opened: Set<string>;
+  /** The report whose row takes the focus on coming back. */
+  from?: string;
 }
 
 interface ViewerState {
@@ -101,8 +121,18 @@ export class Widget {
   private hl: Element | null = null;
   private show: string | null = null;
   private compose: ComposeState | null = null;
-  private panel: ListState | ThreadState | null = null;
+  private panel: ListState | ThreadState | IntroState | UpdatesState | null = null;
   private viewer: ViewerState | null = null;
+  /** The updates shown on this page view: for the thread's back link and the "Updated" tags in My reports. */
+  private news: UpdatesState | null = null;
+  /** What was shown, to mark as seen once it is left. */
+  private shown: { asAt: string; intro: boolean } | null = null;
+  private seenSent = false;
+  /** The host page was used (a key or a press) before the check answered: the dialogue waits for the next page. */
+  private touched = false;
+  private checking = false;
+  /** The session's check is done on this page view (kept in memory too, for when storage is blocked). */
+  private told = false;
   private showResolved = false;
   private path: string;
   private titleBefore: string | null = null;
@@ -157,6 +187,8 @@ export class Widget {
     this.doc.documentElement.appendChild(this.host);
     this.bind();
     this.render();
+    // Once per session, on its first page: the first-use dialogue, or the updates on the person's reports.
+    const news = this.checkDue() ? this.fetchNews() : null;
     await this.loadItems();
     try {
       const open = this.win.sessionStorage.getItem(OPEN_KEY);
@@ -167,6 +199,60 @@ export class Widget {
     } catch {
       // Storage blocked: nothing to reopen.
     }
+    if (news) this.offer(await news);
+  }
+
+  // ---------------------------------------------------------------- once a session: first use, or updates
+
+  /** Not yet done in this tab's session for this person. Storage blocked: every page asks; the server still shows nothing twice. */
+  private checkDue(): boolean {
+    if (!this.me || this.told || this.checking) return false;
+    try {
+      return this.win.sessionStorage.getItem(TOLD_KEY + this.me.site.id) !== personMark(this.me.user.id);
+    } catch {
+      return true;
+    }
+  }
+
+  private markTold(): void {
+    this.told = true;
+    if (!this.me) return;
+    try {
+      this.win.sessionStorage.setItem(TOLD_KEY + this.me.site.id, personMark(this.me.user.id));
+    } catch {
+      // Blocked: the next page asks again.
+    }
+  }
+
+  private fetchNews(): Promise<WidgetUpdates | null> {
+    this.checking = true;
+    return this.api.updates().then(
+      (u) => ((this.checking = false), u),
+      () => ((this.checking = false), null),
+    );
+  }
+
+  /** Shows what the check found, unless the person is already busy on the page: then it waits for the next page. */
+  private offer(u: WidgetUpdates | null): void {
+    if (!u || this.stopped) return; // Failed: the next page of the session asks again.
+    const what = u.intro ? "intro" : u.updates.length ? "updates" : null;
+    if (!what) return this.markTold();
+    // Also busy: the focus is in one of the page's fields (they may have started typing before the widget loaded).
+    const a = this.doc.activeElement;
+    const typing = a instanceof HTMLElement && (a.isContentEditable || /^(input|textarea|select)$/i.test(a.tagName));
+    if (this.touched || typing || this.mode || this.compose || this.panel || this.viewer) return;
+    this.markTold();
+    this.shown = { asAt: u.asAt, intro: u.intro };
+    if (what === "intro") this.openIntro();
+    else this.openUpdates({ kind: "updates", data: u, opened: new Set() });
+  }
+
+  /** Either dialogue was left, in any way: the server shows none of it again. Sent once; a failure is silent. */
+  private markSeen(): void {
+    const s = this.shown;
+    if (!s || this.seenSent) return;
+    this.seenSent = true;
+    this.api.updatesSeen({ asAt: s.asAt, ...(s.intro ? { intro: true } : {}) }).catch(() => undefined);
   }
 
   stop(): void {
@@ -206,6 +292,12 @@ export class Widget {
         this.drawBoxes();
       }
     });
+    // A key or a press on the host page before the session's check answers: no dialogue takes the focus from it.
+    for (const type of ["keydown", "pointerdown"]) {
+      this.on(this.win, type, (e: Event) => {
+        if (!this.fromWidget(e)) this.touched = true;
+      }, true);
+    }
     this.on(this.win, "focusin", (e: FocusEvent) => this.onFocusIn(e), true);
     this.on(this.win, "keydown", (e: KeyboardEvent) => this.onKeyDown(e), true);
     this.on(this.win, "scroll", () => this.scheduleLayout(), { capture: true, passive: true });
@@ -264,6 +356,11 @@ export class Widget {
     this.renderPins();
     this.renderFab();
     void this.loadItems();
+    // A single-page site's next page: the check runs here if it waited or failed on the last one.
+    if (this.checkDue()) {
+      this.touched = false;
+      void this.fetchNews().then((u) => this.offer(u));
+    }
   }
 
   private partFor(item: Item): Element | null {
@@ -396,6 +493,7 @@ export class Widget {
       this.phone = phone;
       this.renderMode();
       if (this.compose) this.renderOverlay();
+      else if (this.panel?.kind === "intro") this.keepFocus(() => this.renderOverlay());
     }
     this.scheduleLayout();
   }
@@ -457,6 +555,7 @@ export class Widget {
 
   private placePopover(): void {
     const pop = this.q<HTMLElement>(".rw-pop");
+    if (pop && this.panel?.kind === "intro") return this.placeIntro(pop);
     if (!pop || !this.compose) return;
     const vw = this.win.innerWidth;
     const vh = this.win.innerHeight;
@@ -485,6 +584,27 @@ export class Widget {
     pop.style.top = `${Math.round(y)}px`;
   }
 
+  /** The first-use card sits just above the Report button, its arrow on the button. On a phone it is the bottom sheet. */
+  private placeIntro(pop: HTMLElement): void {
+    const fab = this.q<HTMLElement>(".rw-fab");
+    if (this.phone || !fab) {
+      pop.style.left = pop.style.top = pop.style.maxHeight = "";
+      return;
+    }
+    const vw = this.win.innerWidth;
+    const f = fab.getBoundingClientRect();
+    const gap = 14;
+    pop.style.maxHeight = `${Math.max(240, Math.round(f.top - gap - 16))}px`;
+    const pw = pop.offsetWidth;
+    const ph = pop.offsetHeight;
+    // The button sits at the end edge: the card's end edge lines up with it (either side, for right-to-left pages).
+    const atRight = f.left + f.width / 2 > vw / 2;
+    const x = Math.max(16, Math.min(atRight ? f.right - pw : f.left, vw - pw - 16));
+    pop.style.left = `${Math.round(x)}px`;
+    pop.style.top = `${Math.round(Math.max(16, f.top - gap - ph))}px`;
+    pop.style.setProperty("--rw-arrow-x", `${Math.round(f.left + f.width / 2 - x)}px`);
+  }
+
   // ---------------------------------------------------------------- the comment panel (RW-1 6–16, RW-1a)
 
   private renderOverlay(): void {
@@ -492,6 +612,8 @@ export class Widget {
     if (this.compose) slot.innerHTML = `<div class="rw-scrim" data-act="scrim"></div>${this.composeHtml(this.compose)}`;
     else if (this.panel?.kind === "list") slot.innerHTML = `<div class="rw-scrim" data-act="scrim"></div>${this.listHtml(this.panel)}`;
     else if (this.panel?.kind === "thread") slot.innerHTML = `<div class="rw-scrim" data-act="scrim"></div>${this.threadHtml(this.panel)}`;
+    else if (this.panel?.kind === "intro") slot.innerHTML = `<div class="rw-scrim" data-act="scrim"></div>${this.introHtml()}`;
+    else if (this.panel?.kind === "updates") slot.innerHTML = `<div class="rw-scrim" data-act="scrim"></div>${this.updatesHtml(this.panel)}`;
     else slot.innerHTML = "";
     if (this.viewer) slot.querySelector('[role="dialog"]')?.setAttribute("inert", "");
     this.setPageInert(this.overlayOpen());
@@ -585,6 +707,8 @@ export class Widget {
     if (!slot || !this.compose) return;
     const had = this.root.activeElement?.id;
     slot.innerHTML = this.captureHtml(this.compose);
+    // The block grows when the screenshot arrives: placed again, so the card's buttons stay on the screen.
+    this.placePopover();
     if (had === "rw-see" || had === "rw-thumb") this.q<HTMLElement>(`#${had}`)?.focus();
   }
 
@@ -814,6 +938,92 @@ export class Widget {
     this.focus(ok ? "#rw-thumb" : "#rw-ta");
   }
 
+  // ---------------------------------------------------------------- first use, and updates on your reports
+
+  private openIntro(): void {
+    this.show = null;
+    this.panel = { kind: "intro" };
+    this.lastFocus = null;
+    this.renderOverlay();
+    this.focus("#rw-ih");
+  }
+
+  /** What the Report button is for, how to use it, what goes with a report, who sees it, and how replies come. */
+  private introHtml(): string {
+    const demo = `<span class="demo-fab" aria-hidden="true">${oi("chat")}${this.phone ? "" : "Report"}</span>`;
+    // The phone's button shows only its icon, so the sentence names it.
+    const steps = [
+      this.phone ? `Press the Report button ${demo}, in the bottom corner of the screen.` : `Press ${demo}<span class="sr-only">Report</span>, in the bottom corner of the screen.`,
+      this.phone ? "Tap the part of the page it is about, or choose Whole page." : "Select the part of the page it is about, or choose Comment on the whole page.",
+      "Choose Bug, Feature or Question, say what you expected and what you saw, and press Send report.",
+    ];
+    const sends = this.privacy
+      ? "This site sends no pictures or page copies. Your report carries your words, the page’s address and title, the screen size and the part you chose."
+      : `A screenshot and a copy of the page go with your report, so the team sees what you saw. ${this.maskNote().slice(0, -1)}, and you can check what is sent first.`;
+    const know: Array<[string, string]> = [
+      [mi("camera"), sends],
+      ['<span class="demo-pin" aria-hidden="true">12</span>', "Your report is pinned to the page with its number. Press the pin to read the replies, or find the report under My reports."],
+      [mi("bell"), "When someone replies, you’ll see it here the next time you come back."],
+      [mi("eye"), "Others who can report on this site can see your reports and the replies."],
+    ];
+    return `<div class="rw-pop rw-intro" role="dialog" aria-modal="true" aria-labelledby="rw-ih" aria-describedby="rw-il">
+      <div class="pop-hd"><div class="ht"><h2 id="rw-ih" tabindex="-1">Report a problem, idea or question</h2><p class="about" id="rw-il">Point at the part of the page you mean, and the team replies here.</p></div>
+        <button type="button" class="btn btn--ghost btn--icon" aria-label="Close" data-act="close">${mi("x-mark")}</button></div>
+      <div class="pop-bd">
+        <ol class="steps" role="list">${steps.map((s, n) => `<li><span class="n" aria-hidden="true">${n + 1}</span><p>${s}</p></li>`).join("")}</ol>
+        <div class="know"><h3>Good to know</h3><ul role="list">${know.map(([icon, text]) => `<li>${icon}<p>${esc(text)}</p></li>`).join("")}</ul></div>
+      </div>
+      <div class="pop-ft"><button type="button" class="btn btn--primary" data-act="intro-ok">Got it</button>
+        <button type="button" class="btn btn--outline" data-act="intro-start">Start a report</button></div>
+      <span class="rw-arrow" aria-hidden="true"></span></div>`;
+  }
+
+  /** Opens the updates, or comes back to them from a thread with the focus on the row that was opened. */
+  private openUpdates(st: UpdatesState, back = false): void {
+    this.show = null;
+    this.news = st;
+    this.panel = st;
+    this.lastFocus = null;
+    this.renderOverlay();
+    if (back && st.from) return this.focus(`[data-act="news-open"][data-id="${cssId(st.from)}"]`);
+    this.focus("#rw-uh");
+    const n = st.data.updates.length;
+    this.say(`${n === 1 ? "1 of your reports has" : `${n} of your reports have`} updates.`);
+  }
+
+  private updatesHtml(st: UpdatesState): string {
+    const list = updateOrder(st.data.updates);
+    return `<div class="rw-fly" role="dialog" aria-modal="true" aria-labelledby="rw-uh" aria-describedby="rw-us">
+      <div class="fly-hd"><div class="ht"><h2 id="rw-uh" tabindex="-1">Updates on your reports</h2><p class="sub" id="rw-us">${esc(changedLine(list.length, st.data.since))}</p></div>
+        <button type="button" class="btn btn--ghost btn--icon" aria-label="Close" data-act="close">${mi("x-mark")}</button></div>
+      <div class="fly-bd"><ul class="rw-rows rw-nrows" role="list" aria-label="Changed reports">${list.map((u, k) => this.newsRowHtml(u, k, st.opened.has(u.item.id))).join("")}</ul>
+        <p class="note">To see these again later: press Report, then Reports, then My reports.</p></div>
+      <div class="fly-ft"><button type="button" class="btn btn--primary" data-act="close">Close</button>
+        <button type="button" class="btn btn--outline" data-act="news-all">All my reports</button></div></div>`;
+  }
+
+  /** One changed report: which one (in the person's own words), what changed, the newest reply, and when. */
+  private newsRowHtml(u: ReportUpdate, k: number, opened: boolean): string {
+    const i = u.item;
+    const line = newsLine(u);
+    const when = `${dateTime(u.at)}${opened ? " · Opened" : ""}`;
+    const described = [`rw-nx-${k}`, u.latest ? `rw-nq-${k}` : "", `rw-nm-${k}`].filter(Boolean).join(" ");
+    return `<li><button type="button" class="rw-row rw-nrow" data-act="news-open" data-id="${esc(i.id)}" aria-label="${esc(`Report ${i.number}, ${line}`)}" aria-describedby="${described}">
+      <span class="hd"><span class="nm">Report ${i.number}</span><span class="pg"> · ${esc(pageName(i))}</span></span><span class="stat">${statusTag(i.status, true)}</span>
+      <span class="ex" id="rw-nx-${k}">${esc(splitTitle(i.title).text)}</span>
+      <span class="nw">${esc(line)}</span>${u.latest ? `<span class="qt" id="rw-nq-${k}">${esc(u.latest.body)}</span>` : ""}
+      <span class="meta" id="rw-nm-${k}">${esc(when)}</span></button></li>`;
+  }
+
+  /** After the first-use dialogue the Report button is ringed for a moment, so the eye finds it. */
+  private hintReport(): void {
+    this.win.requestAnimationFrame(() => {
+      const fab = this.q<HTMLElement>(".rw-fab");
+      fab?.classList.add("is-hint");
+      this.win.setTimeout(() => fab?.classList.remove("is-hint"), 2400);
+    });
+  }
+
   // ---------------------------------------------------------------- Reports panel (RW-1 27–34)
 
   private async openList(tab: "page" | "mine" = "page"): Promise<void> {
@@ -923,16 +1133,20 @@ export class Widget {
       mineTab ? "" : i.reporter?.name ?? "",
       dateOnly(i.createdAt),
     ].filter(Boolean);
-    return `<li><button type="button" class="rw-row" data-act="open" data-id="${esc(i.id)}"><span class="nm">Report ${i.number}</span><span class="stat">${statusTag(i.status, true)}</span>
+    const updated = mineTab && this.news?.data.updates.some((u) => u.item.id === i.id) ? '<span class="tag tag--info tag--sm">Updated</span>' : "";
+    return `<li><button type="button" class="rw-row" data-act="open" data-id="${esc(i.id)}"><span class="nm">Report ${i.number}</span><span class="stat">${updated}${statusTag(i.status, true)}</span>
       <span class="ex">${esc(text)}</span><span class="meta">${meta.map(esc).join(" · ")}</span></button></li>`;
   }
 
   // ---------------------------------------------------------------- thread (RW-1 19–24a, RW-1a A1-12)
 
-  private async openThread(id: string, back: boolean, opener?: Element | null): Promise<void> {
+  private async openThread(id: string, back: ThreadState["back"], opener?: Element | null, newSince?: string): Promise<void> {
     this.show = null;
-    const known = this.items.find((i) => i.id === id) ?? (this.panel?.kind === "list" ? this.panel.mine?.find((i) => i.id === id) : undefined);
-    const st: ThreadState = { kind: "thread", id, load: "loading", failures: 0, back, reply: "", sub: "", replyFailures: 0, ...(known ? { item: known } : {}) };
+    const known =
+      this.items.find((i) => i.id === id) ??
+      (this.panel?.kind === "list" ? this.panel.mine?.find((i) => i.id === id) : undefined) ??
+      this.news?.data.updates.find((u) => u.item.id === id)?.item;
+    const st: ThreadState = { kind: "thread", id, load: "loading", failures: 0, back, reply: "", sub: "", replyFailures: 0, ...(known ? { item: known } : {}), ...(newSince ? { newSince } : {}) };
     this.panel = st;
     if (opener !== undefined) this.lastFocus = opener;
     this.renderOverlay();
@@ -948,6 +1162,8 @@ export class Widget {
       st.load = "ready";
       st.failures = 0;
       this.items = this.items.map((i) => (i.id === item.id ? item : i));
+      // Back on the updates, the row's tag shows what the person did here (closed it, or replied).
+      for (const u of this.news?.data.updates ?? []) if (u.item.id === item.id) u.item = item;
     } catch (e) {
       st.reference = e instanceof ApiError ? e.reference : undefined;
       st.load = st.failures > 0 ? "error-again" : "error";
@@ -991,7 +1207,7 @@ export class Widget {
   private threadHtml(st: ThreadState): string {
     const i = st.item;
     const close = `<button type="button" class="btn btn--ghost btn--icon" aria-label="Close" data-act="close">${mi("x-mark")}</button>`;
-    const backBtn = st.back ? `<button type="button" class="linkbtn" data-act="back">${mi("chevron-left")}All reports</button>` : "";
+    const backBtn = st.back ? `<button type="button" class="linkbtn" data-act="back">${mi("chevron-left")}${st.back === "updates" ? "All updates" : "All reports"}</button>` : "";
     if (!i || st.load !== "ready") {
       let body = `<p class="resline" role="status">Loading the report</p><div class="rw-skel"><span class="skel" style="width:40%"></span><span class="skel" style="width:90%"></span><span class="skel" style="width:60%"></span></div>`;
       if (st.load === "error" || st.load === "error-again") {
@@ -1021,8 +1237,11 @@ export class Widget {
       ? `<div class="cap"><h3>Sent with this report</h3><button type="button" class="thumb" id="rw-tthumb" data-act="tview" data-tab="${files!.page || files!.pageMarked ? "shot" : "copy"}" aria-label="View the screenshot and page copy sent with Report ${i.number}">${st.thumbUrl ? `<img alt="" src="${esc(st.thumbUrl)}">` : files!.closeup || files!.page ? '<img alt="">' : "No picture"}</button>
         <p class="cap-t">${files!.page ? "A screenshot and a copy of the page, taken when the report was sent" : "A copy of the page, taken when the report was sent"}</p><p><button type="button" class="linkbtn" data-act="tview" data-tab="${files!.page || files!.pageMarked ? "shot" : "copy"}" id="rw-tview">View</button></p></div>`
       : "";
+    // Opened from the updates: what others wrote since the person was last shown updates is marked New.
+    const since = st.newSince ? Date.parse(st.newSince) : NaN;
+    const isNew = (m: Message) => since < Date.parse(m.publishedAt ?? m.createdAt) && !(m.author.kind === "user" && m.author.id === this.me?.user.id);
     const msgs = (st.messages ?? [])
-      .map((m) => `<li class="msg"><span class="avatar" aria-hidden="true">${esc(initials(m.author.name))}</span><p class="by"><b>${esc(m.author.name)}</b><span>${esc(dateTime(m.publishedAt ?? m.createdAt))}</span></p><p class="body">${esc(m.body)}</p></li>`)
+      .map((m) => `<li class="msg"><span class="avatar" aria-hidden="true">${esc(initials(m.author.name))}</span><p class="by"><b>${esc(m.author.name)}</b>${isNew(m) ? '<span class="tag tag--info tag--sm">New</span>' : ""}<span>${esc(dateTime(m.publishedAt ?? m.createdAt))}</span></p><p class="body">${esc(m.body)}</p></li>`)
       .join("");
     const ref = st.reference;
     let notice = "";
@@ -1148,6 +1367,11 @@ export class Widget {
     this.panel = null;
     this.restoreTitle();
     this.renderOverlay();
+    if (was?.kind === "intro" || was?.kind === "updates") {
+      this.markSeen();
+      if (was.kind === "intro") this.hintReport();
+      else this.say("Updates closed.");
+    }
     if (was?.kind === "thread") {
       const pin = this.q<HTMLElement>(`.rw-pin[data-id="${cssId(was.id)}"]`);
       if (pin && !pin.hidden) return pin.focus();
@@ -1495,10 +1719,32 @@ export class Widget {
         void this.openThread(t.dataset.id!, false, t);
         break;
       case "open":
-        void this.openThread(t.dataset.id!, true, null);
+        void this.openThread(t.dataset.id!, "list", null);
         break;
       case "back":
-        void this.openList("page");
+        if (this.panel?.kind === "thread" && this.panel.back === "updates" && this.news) this.openUpdates(this.news, true);
+        else void this.openList("page");
+        break;
+      case "intro-ok":
+        this.closePanel();
+        break;
+      case "intro-start":
+        this.panel = null;
+        this.markSeen();
+        this.enterMode();
+        break;
+      case "news-open":
+        if (this.panel?.kind === "updates") {
+          const id = t.dataset.id!;
+          this.panel.opened.add(id);
+          this.panel.from = id;
+          this.markSeen();
+          void this.openThread(id, "updates", null, this.panel.data.since);
+        }
+        break;
+      case "news-all":
+        this.markSeen();
+        void this.openList("mine");
         break;
       case "tab":
         if (this.panel?.kind === "list") {
@@ -1546,6 +1792,16 @@ export class Widget {
 const warnIcon = () => si("exclamation-triangle").replace('class="i i-20"', 'class="i"');
 
 const cssId = (s: string) => s.replace(/["\\]/g, "\\$&");
+
+/** A short one-way mark of the person's id (FNV-1a), so session storage holds nothing readable about them. */
+function personMark(id: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(36);
+}
 
 /** Only http(s) links from the API are followed. */
 function safeHref(url: string): string {
