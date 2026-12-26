@@ -46,7 +46,9 @@ It holds ids, names, one-line summaries and times — never page content or user
 2. **Deliver each new answer** to its asker, exactly once:
    - Asker is a running agent (it appears in `ListAgents`) → `SendMessage` to it.
    - Asker has stopped → `SendMessage` to it anyway: that resumes it with its context.
-   - Asker is `lead` (you) → act on it yourself, unless a note on the related item shows you already did.
+   - Asker is `lead` and the question is this session's (you asked it, or its asker's `session` is yours) → act on
+     it yourself, unless a note on the related item shows you already did.
+   - Asker is `lead` of another session → leave it `waiting` and say so in your report line. It isn't yours to act on.
    - Asker unknown or gone for good → tell the person in your report line; don't guess a recipient.
 
    The message, always in this shape:

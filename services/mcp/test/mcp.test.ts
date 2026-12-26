@@ -332,7 +332,7 @@ describe("questions", () => {
 
     const waiting = data(await call(fullPat, "list_questions", { status: "waiting" }));
     expect(waiting).toHaveLength(1);
-    expect(waiting[0]).toMatchObject({ question_id: asked.question_id, blocking: true, asker: { name: "builder-2" } });
+    expect(waiting[0]).toMatchObject({ question_id: asked.question_id, blocking: true, asker: { name: "builder-2" }, related_items: [reportId] });
 
     const none = data(await call(fullPat, "get_answers", { asker: "builder-2" }));
     expect(none.answers).toEqual([]);

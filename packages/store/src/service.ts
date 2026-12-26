@@ -347,9 +347,9 @@ export class Service {
     return this.getSite(p, siteId);
   }
 
-  /** Does an agent's reply on this site reach its user at once? */
+  /** Does an agent's reply on this site reach its user at once? Not near the end of a time limit, which could pass before the reply is saved. */
   autoApproves(site: Site): boolean {
-    return autoApproveInForce(site, this.opts.autoApproveAllowed, this.now());
+    return autoApproveInForce(site, this.opts.autoApproveAllowed, new Date(this.now().getTime() + FEED_SETTLE_MS));
   }
 
   // ------------------------------------------------------------------ site keys
@@ -912,7 +912,7 @@ export class Service {
       principal: p.kind,
       visibility,
       site,
-      autoApproveAllowed: this.opts.autoApproveAllowed,
+      autoApproveAllowed: this.autoApproves(site),
       now,
     });
     const at = now.toISOString();

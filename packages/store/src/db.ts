@@ -61,13 +61,12 @@ export class Db {
   }
 
   async put(item: Rec, opts: { ifNotExists?: boolean } = {}): Promise<void> {
-    await this.doc.send(
-      new PutCommand({
-        TableName: this.table,
-        Item: item,
-        ...(opts.ifNotExists ? { ConditionExpression: "attribute_not_exists(pk)" } : {}),
-      }),
-    );
+    const put = new PutCommand({
+      TableName: this.table,
+      Item: item,
+      ...(opts.ifNotExists ? { ConditionExpression: "attribute_not_exists(pk)" } : {}),
+    });
+    await whenFree(() => this.doc.send(put));
   }
 
   /** Put only if absent. Returns false if it already existed. */

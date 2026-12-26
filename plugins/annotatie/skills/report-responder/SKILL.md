@@ -37,24 +37,31 @@ Ids, numbers, times and one-word outcomes only — never users' words or page co
      once, or on a site that joined later, is found on the next tick.
    - **Reports that changed since:** `list_items` again with `kind: "report"`, no status, and `updated_since` two
      minutes before the ledger's `last_tick`. Every one is work, `handled` or not: something may have been saved
-     while you last read it, such as a user's message just before a "fixed" reply went out.
+     while you last read it, such as a user's message just before a "fixed" reply went out. Leave out `closed`
+     ones: someone decided that, and a new message from the user opens the report again.
    - **Answers you wait for:** `get_answers` with every entry's `waiting_on` as `question_ids`, up to 50 at a time.
+     One in `not_found` is a decision no agent asked for: read it with `get_item`.
    - **What else the reviewer did:** `get_changes` from the ledger's cursor, again and again until it returns no
      events. Keep `message.rejected` (they turned down a draft: read their reason, write again), and
      `question.answered` or `decision.answered` whose item is an entry's `waiting_on` or is linked to a report
      there, unless that entry has the same or a later `last_event`. With no ledger yet, keep only the cursor.
-2. **Work each item once, oldest first.** An entry you find at `started` was cut short: if that was under a minute
-   ago, wait out the minute, because its last write may still be on its way. Set the entry's `outcome` to
-   `started` and `started_at` to now, leave the rest of it as it is, and save. Then `get_item`, and read the whole thread before you write. Deal only with what isn't dealt with
-   there yet: a point any of the user's messages makes that no reply, waiting draft or note covers, a rejected
-   draft with no newer one, or the answer you waited for. If nothing is left, write nothing and go to step 4. If
-   the note is there and the reply isn't, write only the reply. That is how a tick that was cut short, or a first
-   run, never answers twice. Before you ask the reviewer anything, look among the report's `links` for a question
-   you already asked: put that in `waiting_on` instead. Then work it by `triage-reports` §2–§4: look at the capture before theorising,
-   decide, write the internal note, then the reply (`visibility: "user"`). Check the site's `auto_approve` in
-   `list_sites`: **when it is on, your reply reaches the user at once, with no human check** — write only what
-   you would send unchecked, and when in doubt write an internal note and ask the reviewer
-   (`ask-the-reviewer`) instead of replying.
+2. **Work each item once, oldest first.**
+   - **Start:** an entry you find at `started` was cut short. If that was under a minute ago, wait out the minute,
+     because its last write may still be on its way. Set the entry's `outcome` to `started` and `started_at` to
+     now, leave the rest of it as it is, and save.
+   - **Read first:** `get_item`, and the whole thread, before you write. Leave a `closed` report alone, and a
+     `resolved` one too unless a reply resolved it that doesn't cover what its user last wrote. In the others, deal
+     only with what isn't dealt with there yet: a point any of the user's messages makes that no reply, waiting
+     draft or note covers, a rejected draft with no newer one, or the answer you waited for. If nothing is left,
+     write nothing and go to step 4. If the note is there and the reply isn't, write only the reply. That is how a
+     tick that was cut short, or a first run, never answers twice.
+   - **Before you ask the reviewer anything,** look in `list_questions` for the site, in any status, for one you
+     already asked about this report (its id is in `related_items`): put that in `waiting_on` instead. Always name
+     the report in `related_items` when you ask.
+   - **Work it** by `triage-reports` §2–§4: look at the capture before theorising, decide, write the internal note,
+     then the reply (`visibility: "user"`). Check the site's `auto_approve` in `list_sites`: **when it is on, your
+     reply reaches the user at once, with no human check** — write only what you would send unchecked, and when in
+     doubt write an internal note and ask the reviewer (`ask-the-reviewer`) instead of replying.
 3. **Fixes are real work.** If a report needs a code change and this session is in that site's repository,
    follow `triage-reports`' fix row. Otherwise note the cause, ask the reviewer whether to fix, and tell the
    user only what is true now.

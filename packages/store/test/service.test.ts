@@ -330,8 +330,13 @@ describe("questions, decisions and changes", () => {
     });
     expect((await svc.updateItem(owner, site.id, two.id, { title: "Ship it now?" })).title).toBe("Ship it now?");
     expect(met).toBe(2);
+    let puts = 0;
+    beforeSend(svc, (c) => {
+      if (c.constructor.name === "PutCommand" && puts++ === 0) throw Object.assign(new Error("busy"), { name: "TransactionConflictException" });
+    });
     met = 0;
     await svc.postMessage(owner, site.id, two.id, { body: "A note", visibility: "internal" });
+    expect(puts).toBe(3); // the note, sent twice, and its event
     expect(met).toBe(2);
     expect((await svc.getItem(owner, site.id, two.id)).item.counts.messages).toBe(1);
   });
@@ -371,6 +376,20 @@ describe("questions, decisions and changes", () => {
     const { item, messages } = await svc.getItem(owner, site.id, report.id);
     expect(messages).toHaveLength(3); // the report and one draft from each go: nothing was saved twice
     expect(item).toMatchObject({ status: "open", counts: { messages: 3, drafts: 2 } });
+  });
+
+  it("a reply near the end of auto-approve's time limit waits for a person", async () => {
+    let now = new Date("2026-11-06T12:00:00Z");
+    const { svc, owner, site, report } = await setup({ now: () => now });
+    await svc.setAutoApprove(owner, site.id, { on: true, until: "2026-11-06T13:00:00Z" });
+    const reply = async (time: string) => {
+      now = new Date(`2026-11-06T${time}Z`);
+      const said = svc.autoApproves((await svc.mySites(owner))[0]!);
+      return { said, state: (await svc.postMessage(agentOf(owner), site.id, report.id, { body: "Fixed", visibility: "user" })).state };
+    };
+    expect(await reply("12:59:39")).toEqual({ said: true, state: "published" });
+    expect(await reply("12:59:41")).toEqual({ said: false, state: "draft" });
+    expect(await reply("13:00:01")).toEqual({ said: false, state: "draft" });
   });
 
   it("an agent's reply is judged by the site's settings as they are, not as a stale read has them", async () => {

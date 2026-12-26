@@ -155,6 +155,7 @@ export function createMcpServer(p: AgentPrincipal, { svc, captures, baseUrl }: M
       site: d.site,
       question: q.question,
       asker: q.asker,
+      related_items: d.item.links,
       blocking: q.blocking,
       status: q.status,
       asked_at: d.item.createdAt,
