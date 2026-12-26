@@ -137,15 +137,14 @@ export function createMcpServer(p: AgentPrincipal, { svc, captures, baseUrl }: M
 
   /** A question by "Q-12" (with or without a site) or by item id. */
   async function resolveQuestion(questionId: string, site?: string, scope: "read" | "decide" = "read") {
-    const hit = findQuestion(await svc.decisions(p, { questionsOnly: true, site }, scope), questionId);
-    if (!hit) throw new HttpError(404, "not_found", `No question ${questionId}.`);
-    return hit;
-  }
-  function findQuestion<D extends { item: Item }>(all: D[], questionId: string): D | undefined {
-    const m = /^Q-?(\d+)$/i.exec(questionId.trim());
-    const hits = all.filter((d) => (m ? d.item.number === Number(m[1]) : d.item.id === questionId));
+    const hits = findQuestions(await svc.decisions(p, { questionsOnly: true, site }, scope), questionId);
+    if (!hits.length) throw new HttpError(404, "not_found", `No question ${questionId}.`);
     if (hits.length > 1) throw new HttpError(400, "ambiguous", `${questionId} exists on more than one site; pass site.`);
-    return hits[0];
+    return hits[0]!;
+  }
+  function findQuestions<D extends { item: Item }>(all: D[], questionId: string): D[] {
+    const m = /^Q-?(\d+)$/i.exec(questionId.trim());
+    return all.filter((d) => (m ? d.item.number === Number(m[1]) : d.item.id === questionId));
   }
 
   const questionView = (d: { site: { id: string; name: string }; item: Item }) => {
@@ -495,7 +494,7 @@ export function createMcpServer(p: AgentPrincipal, { svc, captures, baseUrl }: M
   server.registerTool(
     "get_answers",
     {
-      description: "Answers to questions asked with ask_reviewer: by question ids, by asker, or everything answered since a cursor (by question id at once, otherwise about 20 seconds after). An id that isn't on your sites is listed in not_found. Returns the next cursor.",
+      description: "Answers to questions asked with ask_reviewer: by question ids, by asker, or everything answered since a cursor (by question id at once, otherwise about 20 seconds after). An id that isn't on your sites is listed in not_found, and a number that two sites have in ambiguous: ask again with its site or item id. Returns the next cursor.",
       inputSchema: {
         question_ids: z.array(z.string()).max(50).optional(),
         asker: z.string().optional(),
@@ -508,13 +507,17 @@ export function createMcpServer(p: AgentPrincipal, { svc, captures, baseUrl }: M
       const settled = svc.settledAt().toISOString();
       let qs = await svc.decisions(p, { questionsOnly: true, site: a.site, asker: a.asker });
       const notFound: string[] = [];
+      const ambiguous: string[] = [];
       if (a.question_ids?.length) {
-        const wanted = a.question_ids.map((id) => {
-          const q = findQuestion(qs, id);
-          if (!q) notFound.push(id);
-          return q;
-        });
-        qs = qs.filter((q) => wanted.includes(q));
+        const wanted = new Set(
+          a.question_ids.flatMap((id) => {
+            const hits = findQuestions(qs, id);
+            if (hits.length === 1) return hits;
+            (hits.length ? ambiguous : notFound).push(id);
+            return [];
+          }),
+        );
+        qs = qs.filter((q) => wanted.has(q));
       }
       const done = qs.filter((q) => q.item.decision!.status !== "waiting");
       const at = (q: (typeof qs)[number]) => q.item.answeredAt ?? q.item.updatedAt;
@@ -527,6 +530,7 @@ export function createMcpServer(p: AgentPrincipal, { svc, captures, baseUrl }: M
         answers: fresh.map(questionView),
         ...(a.question_ids?.length ? { still_waiting: qs.filter((q) => q.item.decision!.status === "waiting").map((q) => `Q-${q.item.number}`) } : {}),
         ...(notFound.length ? { not_found: notFound } : {}),
+        ...(ambiguous.length ? { ambiguous } : {}),
       });
     }),
   );

@@ -218,7 +218,7 @@ export function isConditionFailure(e: unknown): boolean {
 }
 
 /** A write refused because another to the same record was under way saved nothing: it is sent again, for up to 1.5 seconds. */
-async function whenFree<T>(send: () => Promise<T>): Promise<T> {
+export async function whenFree<T>(send: () => Promise<T>): Promise<T> {
   for (let wait = 50; ; wait *= 2) {
     try {
       return await send();

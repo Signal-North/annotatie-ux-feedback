@@ -49,7 +49,7 @@ import {
   visibleToUsers,
   type WidgetUpdates,
 } from "@annotatie/core";
-import { Db, type Rec, isConditionFailure, strip, ttlAt } from "./db.js";
+import { Db, type Rec, isConditionFailure, strip, ttlAt, whenFree } from "./db.js";
 import { sitesOf, type AgentPrincipal, type PersonPrincipal, type Principal, type WidgetPrincipal } from "./principal.js";
 
 export interface ServiceOptions {
@@ -634,8 +634,11 @@ export class Service {
       releaseAt: at,
       via: { kind: "widget" },
     };
-    await this.db.put({ pk: `SITE#${site.id}`, sk: `ITEM#${id}`, ...item });
-    await this.db.put({ pk: `ITEM#${id}`, sk: `MSG#${msg.id}`, ...msg });
+    // One write: nobody finds the report without its words.
+    await this.db.transact([
+      { Put: { TableName: this.db.table, Item: { pk: `SITE#${site.id}`, sk: `ITEM#${id}`, ...item } } },
+      { Put: { TableName: this.db.table, Item: { pk: `ITEM#${id}`, sk: `MSG#${msg.id}`, ...msg } } },
+    ]);
     await this.log(site.id, "item.created", p, { itemId: id, detail: { kind: "report", number } });
     return widgetItem(item);
   }
@@ -928,7 +931,26 @@ export class Service {
       ...(resolves ? { resolves: true } : {}),
       via: this.via(p),
     };
-    await this.db.put({ pk: `ITEM#${itemId}`, sk: `MSG#${msg.id}`, ...msg });
+    const row = { pk: `ITEM#${itemId}`, sk: `MSG#${msg.id}`, ...msg };
+    if (decided.autoApproved) {
+      // Sent unchecked only while the site's setting is still the one read above. If it changed meanwhile, decide again.
+      try {
+        await this.db.transact([
+          {
+            ConditionCheck: {
+              TableName: this.db.table,
+              Key: { pk: `SITE#${siteId}`, sk: "META" },
+              ConditionExpression: "autoApprove = :on AND autoApproveUntil = :until",
+              ExpressionAttributeValues: { ":on": true, ":until": site.autoApproveUntil },
+            },
+          },
+          { Put: { TableName: this.db.table, Item: row } },
+        ]);
+      } catch (e) {
+        if (isConditionFailure(e)) return this.postMessage(p, siteId, itemId, body);
+        throw e;
+      }
+    } else await this.db.put(row);
 
     const set: Record<string, unknown> = { updatedAt: at };
     if (p.kind === "widget") {
@@ -968,16 +990,15 @@ export class Service {
       i++;
     }
     const { UpdateCommand } = await import("@aws-sdk/lib-dynamodb");
-    await this.db.doc.send(
-      new UpdateCommand({
-        TableName: this.db.table,
-        Key: { pk: `SITE#${siteId}`, sk: `ITEM#${itemId}` },
-        UpdateExpression: `SET ${sets.join(", ")}`,
-        ExpressionAttributeNames: names,
-        ExpressionAttributeValues: values,
-        ConditionExpression: "attribute_exists(pk)",
-      }),
-    );
+    const bump = new UpdateCommand({
+      TableName: this.db.table,
+      Key: { pk: `SITE#${siteId}`, sk: `ITEM#${itemId}` },
+      UpdateExpression: `SET ${sets.join(", ")}`,
+      ExpressionAttributeNames: names,
+      ExpressionAttributeValues: values,
+      ConditionExpression: "attribute_exists(pk)",
+    });
+    await whenFree(() => this.db.doc.send(bump));
   }
 
   private async getMessage(itemId: string, messageId: string): Promise<Message> {

@@ -29,24 +29,28 @@ Ids, numbers, times and one-word outcomes only — never users' words or page co
 
 ## One tick
 
-1. **Collect,** in three reads, on the covered sites only:
+1. **Collect,** in four reads, on the covered sites only:
    - **Reports:** `list_items` with `kind: "report"` and
      `status: "open,waiting_on_us,in_progress,waiting_on_user,answered"`, every page of it (`limit: 200`,
-     `next_offset`). Again with `status: "resolved"` and `updated_since` the ledger's `last_tick`: a user may have
-     written just before a "fixed" reply went out. A report is work when it isn't in `handled`, when its entry
-     says `started`, or when its `last_user_message_at` is not the `user_at` there. The list is the whole truth
-     each time, so a report missed once, or on a site that joined later, is found on the next tick.
+     `next_offset`). A report is work when it isn't in `handled`, when its entry says `started`, or when its
+     `last_user_message_at` is not the `user_at` there. The list is the whole truth each time, so a report missed
+     once, or on a site that joined later, is found on the next tick.
+   - **Reports that changed since:** `list_items` again with `kind: "report"`, no status, and `updated_since` two
+     minutes before the ledger's `last_tick`. Every one is work, `handled` or not: something may have been saved
+     while you last read it, such as a user's message just before a "fixed" reply went out.
    - **Answers you wait for:** `get_answers` with every entry's `waiting_on` as `question_ids`, up to 50 at a time.
    - **What else the reviewer did:** `get_changes` from the ledger's cursor, again and again until it returns no
      events. Keep `message.rejected` (they turned down a draft: read their reason, write again), and
-     `decision.answered` whose item is an entry's `waiting_on`, unless that entry has the same or a later
-     `last_event`. With no ledger yet, keep only the cursor.
-2. **Work each item once, oldest first.** Set its entry's `outcome` to `started`, leave the rest of the entry as it
-   is, and save. Then `get_item`, and read the whole thread before you write. Deal only with what isn't dealt with
+     `question.answered` or `decision.answered` whose item is an entry's `waiting_on` or is linked to a report
+     there, unless that entry has the same or a later `last_event`. With no ledger yet, keep only the cursor.
+2. **Work each item once, oldest first.** An entry you find at `started` was cut short: if that was under a minute
+   ago, wait out the minute, because its last write may still be on its way. Set the entry's `outcome` to
+   `started` and `started_at` to now, leave the rest of it as it is, and save. Then `get_item`, and read the whole thread before you write. Deal only with what isn't dealt with
    there yet: a point any of the user's messages makes that no reply, waiting draft or note covers, a rejected
    draft with no newer one, or the answer you waited for. If nothing is left, write nothing and go to step 4. If
    the note is there and the reply isn't, write only the reply. That is how a tick that was cut short, or a first
-   run, never answers twice. Then work it by `triage-reports` §2–§4: look at the capture before theorising,
+   run, never answers twice. Before you ask the reviewer anything, look among the report's `links` for a question
+   you already asked: put that in `waiting_on` instead. Then work it by `triage-reports` §2–§4: look at the capture before theorising,
    decide, write the internal note, then the reply (`visibility: "user"`). Check the site's `auto_approve` in
    `list_sites`: **when it is on, your reply reaches the user at once, with no human check** — write only what
    you would send unchecked, and when in doubt write an internal note and ask the reviewer

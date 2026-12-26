@@ -330,6 +330,47 @@ describe("questions, decisions and changes", () => {
     });
     expect((await svc.updateItem(owner, site.id, two.id, { title: "Ship it now?" })).title).toBe("Ship it now?");
     expect(met).toBe(2);
+    met = 0;
+    await svc.postMessage(owner, site.id, two.id, { body: "A note", visibility: "internal" });
+    expect(met).toBe(2);
+    expect((await svc.getItem(owner, site.id, two.id)).item.counts.messages).toBe(1);
+  });
+
+  it("a report is never there without its words", async () => {
+    const { svc, owner, site, user } = await setup();
+    let fail = true;
+    beforeSend(svc, (c) => {
+      const row = (c.input as { Item?: { sk?: string } }).Item?.sk ?? JSON.stringify((c.input as { TransactItems?: unknown[] }).TransactItems ?? "");
+      if (fail && row.includes("MSG#")) throw new Error("the database is away");
+    });
+    const before = (await svc.listItems(owner, site.id)).length;
+    await expect(svc.createReport(user, { body: "The words", page })).rejects.toThrow("the database is away");
+    expect(await svc.listItems(owner, site.id)).toHaveLength(before);
+    fail = false;
+    const made = await svc.createReport(user, { body: "The words", page });
+    expect((await svc.getItem(owner, site.id, made.id)).messages.map((m) => m.body)).toEqual(["The words"]);
+  });
+
+  it("a reply under way when auto-approve is switched off waits for a person", async () => {
+    const { svc, owner, site, user, report } = await setup();
+    for (const until of [null, new Date(Date.now() + 3600_000).toISOString()]) {
+      await svc.setAutoApprove(owner, site.id, { on: true, until });
+      let off = false;
+      beforeSend(svc, async (c) => {
+        // The reply has read the setting and is about to be saved.
+        if (off || !/^(Put|TransactWrite)Command$/.test(c.constructor.name) || !JSON.stringify(c.input).includes("Fixed and live")) return;
+        off = true;
+        await svc.setAutoApprove(owner, site.id, { on: false });
+      });
+      const m = await svc.postMessage(agentOf(owner), site.id, report.id, { body: "Fixed and live", visibility: "user", resolves: true });
+      expect(off).toBe(true);
+      expect(m.state).toBe("draft");
+      expect(m.autoApproved).toBeUndefined();
+    }
+    expect((await svc.getItem(user, site.id, report.id)).messages).toHaveLength(1);
+    const { item, messages } = await svc.getItem(owner, site.id, report.id);
+    expect(messages).toHaveLength(3); // the report and one draft from each go: nothing was saved twice
+    expect(item).toMatchObject({ status: "open", counts: { messages: 3, drafts: 2 } });
   });
 
   it("an agent's reply is judged by the site's settings as they are, not as a stale read has them", async () => {

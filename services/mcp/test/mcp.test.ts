@@ -370,6 +370,16 @@ describe("questions", () => {
     const some = data(await call(fullPat, "get_answers", { question_ids: ["no-such-item", ids[0]!] }));
     expect(some.answers.map((x: { question_id: string }) => x.question_id)).toEqual([ids[0]]);
     expect(some.not_found).toEqual(["no-such-item"]);
+    // Nor does a number that two sites have.
+    const other = (await svc.createSite(owner, { name: "Twin", origins: ["https://twin.example.com"] })).id;
+    const all = (await svc.createToken(owner, { name: "Both", allSites: true, scopes: ["read", "decide"] })).token;
+    const n = Number(ids[0]!.slice(2));
+    let twin = "";
+    for (let i = 0; i < n; i++) twin = data(await call(all, "ask_reviewer", { site: other, question: `Twin ${i}?`, context: "x", blocking: false, asker: { name: "lead" } })).question_id;
+    expect(twin).toBe(ids[0]);
+    const both = data(await call(all, "get_answers", { question_ids: [ids[0]!, second.item_id] }));
+    expect(both.answers.map((x: { item_id: string }) => x.item_id)).toEqual([second.item_id]);
+    expect(both.ambiguous).toEqual([ids[0]]);
     // Asked by id, an answer comes however old it is.
     expect(data(await call(fullPat, "get_answers", { question_ids: [ids[0]!], since: rest.cursor })).answers).toHaveLength(1);
     // A later edit of a withdrawn question is not a new answer.

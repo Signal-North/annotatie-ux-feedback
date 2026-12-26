@@ -36,8 +36,9 @@ It holds ids, names, one-line summaries and times — never page content or user
      have told you by message: "Asked Q-12 (<item_id>, blocking): …". If you have only the number, from an agent or
      as a key in an older ledger, find its `item_id` with `list_questions` in any status.
    - `get_answers` with `question_ids`: the `item_id` of every question the ledger has as `waiting`, up to 50 at a
-     time. What comes back is what to deliver, whatever the cursor says. One in `not_found` is on a site you no
-     longer reach: tell its asker, and mark it.
+     time. What comes back is what to deliver, whatever the cursor says. One in `not_found` is on a site you
+     can't reach now: tell its asker once, and leave it `waiting`, since access can come back. One in `ambiguous`
+     needs its item id.
    - `get_changes` with the ledger's cursor, again and again until it returns no events: a `question.answered` or
      `question.withdrawn` whose item isn't in the ledger was asked and answered between two ticks. Get it with
      `get_answers` by its item id. With no ledger yet, do this only for questions from agents you started. If
@@ -45,7 +46,7 @@ It holds ids, names, one-line summaries and times — never page content or user
 2. **Deliver each new answer** to its asker, exactly once:
    - Asker is a running agent (it appears in `ListAgents`) → `SendMessage` to it.
    - Asker has stopped → `SendMessage` to it anyway: that resumes it with its context.
-   - Asker is `lead` (you) → act on it yourself.
+   - Asker is `lead` (you) → act on it yourself, unless a note on the related item shows you already did.
    - Asker unknown or gone for good → tell the person in your report line; don't guess a recipient.
 
    The message, always in this shape:
