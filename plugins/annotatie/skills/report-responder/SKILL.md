@@ -36,7 +36,7 @@ Ids, numbers, times and one-word outcomes only — never users' words or page co
      `last_user_message_at` is not the `user_at` there. The list is the whole truth each time, so a report missed
      once, or on a site that joined later, is found on the next tick.
    - **Reports that changed since:** `list_items` again with `kind: "report"`, no status, and `updated_since` two
-     minutes before the ledger's `last_tick`. Every one is work, `handled` or not: something may have been saved
+     minutes before the ledger's `last_tick`, every page of it too. Every one is work, `handled` or not: something may have been saved
      while you last read it, such as a user's message just before a "fixed" reply went out. Leave out `closed`
      ones: someone decided that, and a new message from the user opens the report again.
    - **Answers you wait for:** `get_answers` with every entry's `waiting_on` as `question_ids`, up to 50 at a time.
@@ -55,9 +55,9 @@ Ids, numbers, times and one-word outcomes only — never users' words or page co
      draft or note covers, a rejected draft with no newer one, or the answer you waited for. If nothing is left,
      write nothing and go to step 4. If the note is there and the reply isn't, write only the reply. That is how a
      tick that was cut short, or a first run, never answers twice.
-   - **Before you ask the reviewer anything,** look in `list_questions` for the site, in any status, for one you
-     already asked about this report (its id is in `related_items`): put that in `waiting_on` instead. Always name
-     the report in `related_items` when you ask.
+   - **Before you ask the reviewer anything,** look in `list_questions` for the site, in any status, for one that
+     already asks the same thing about this report (its id is in `related_items`): put that in `waiting_on` instead.
+     If what the user wrote since needs a new decision, ask it. Always name the report in `related_items`.
    - **Work it** by `triage-reports` §2–§4: look at the capture before theorising, decide, write the internal note,
      then the reply (`visibility: "user"`). Check the site's `auto_approve` in `list_sites`: **when it is on, your
      reply reaches the user at once, with no human check** — write only what you would send unchecked, and when in
