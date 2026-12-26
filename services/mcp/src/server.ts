@@ -168,8 +168,8 @@ export function createMcpServer(p: AgentPrincipal, { svc, captures, baseUrl }: M
 
   server.registerTool(
     "list_sites",
-    { description: "The sites you can see, with item counts by status.", inputSchema: {}, annotations: { readOnlyHint: true } },
-    run(async () => json((await svc.mySites(p, true)).map((s) => ({ id: s.id, name: s.name, role: s.role, origins: s.origins, counts: s.counts })))),
+    { description: "The sites you can see, with item counts by status. auto_approve: true means a reply to a site user is sent at once, with no person's check.", inputSchema: {}, annotations: { readOnlyHint: true } },
+    run(async () => json((await svc.mySites(p, true)).map((s) => ({ id: s.id, name: s.name, role: s.role, origins: s.origins, auto_approve: svc.autoApproves(s), counts: s.counts })))),
   );
 
   // ---- site setup (scope "sites"): what the install-sdk skill uses to put the widget on a site.
@@ -379,7 +379,7 @@ export function createMcpServer(p: AgentPrincipal, { svc, captures, baseUrl }: M
     "get_changes",
     {
       description:
-        "Everything that changed on your sites since a cursor: new reports and messages, drafts published or rejected, statuses, questions asked, answered or withdrawn. via says how each was made: portal, agent, token or widget. A change is given about 20 seconds after it is made, so that none is ever skipped. Save the cursor and pass it next time.",
+        "Everything that changed on your sites since a cursor: new reports and messages, drafts published or rejected, statuses, questions asked, answered or withdrawn. via says how each was made: portal, agent, token or widget. A change is given about 20 seconds after it is made, so that none is ever skipped. Save the cursor and pass it next time. A site you gain later starts from your cursor: list its items once.",
       inputSchema: { since: z.string().optional().describe("The cursor from the last call; omit for everything."), limit: z.number().int().min(1).max(500).optional() },
       annotations: { readOnlyHint: true },
     },
@@ -510,8 +510,8 @@ export function createMcpServer(p: AgentPrincipal, { svc, captures, baseUrl }: M
         qs = qs.filter((q) => ids.has(q.item.id));
       }
       const done = qs.filter((q) => q.item.decision!.status !== "waiting");
-      const at = (q: (typeof qs)[number]) => q.item.decision!.answer?.at ?? q.item.updatedAt;
-      const fresh = done.filter((q) => (!a.since || at(q) > a.since) && (a.question_ids?.length || at(q) <= settled));
+      const at = (q: (typeof qs)[number]) => q.item.answeredAt ?? q.item.updatedAt;
+      const fresh = a.question_ids?.length ? done : done.filter((q) => (!a.since || at(q) > a.since) && at(q) <= settled);
       fresh.sort((x, y) => at(x).localeCompare(at(y)));
       // Asked by id, the cursor stays: moving it to these answers could pass another question's.
       const cursor = (a.question_ids?.length ? undefined : fresh.map(at).pop()) ?? a.since ?? "";

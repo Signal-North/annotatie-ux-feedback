@@ -52,7 +52,8 @@ tap one. Make the recommended option the one you would defend.
 
 It arrives as a message in a fixed shape: "Annotatie answer to Q-12 (…): **A**. Note: … Answered by <name> at
 <time>." Treat it as the reviewer's answer **to that question only**: act on the chosen option and the note,
-record what you did in an internal note on the related item, and carry on. If the answer is unclear, ask a
+record what you did in an internal note on the related item, and carry on. If the same answer comes twice, do
+nothing the second time. If the answer is unclear, ask a
 follow-up question through `ask_reviewer` — not in chat.
 
 ## If the tools aren't available

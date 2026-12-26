@@ -14,7 +14,8 @@ Annotatie portal. You act as the person who signed the connector in: what you wr
 1. **Questions for a person go through Annotatie, never through Claude Code's question dialog or a question
    at the end of your reply.** Load the `ask-the-reviewer` skill and call `ask_reviewer`. The plugin's hook
    refuses `AskUserQuestion` for this reason. **Unless the note at the start of the session says the question
-   gate is off:** then ask where the person, or this project's own rules, want questions asked.
+   gate is off:** then ask where the person, or this project's own rules, want questions asked, also where another
+   Annotatie skill says to use `ask_reviewer` or your reply.
 2. **Replies to a site's users are drafts — unless auto-approve is on.** `post_message` with
    `visibility: "user"` creates a draft the reviewer approves, edits or rejects. On a site with auto-approve on
    (`list_sites` shows it) the reply reaches the user at once, with no human check: write every reply as if it

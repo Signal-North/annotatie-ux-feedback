@@ -198,7 +198,16 @@ export class Db {
   }
 
   async transact(items: NonNullable<TransactWriteCommandInput["TransactItems"]>): Promise<void> {
-    await this.doc.send(new TransactWriteCommand({ TransactItems: items }));
+    for (let tries = 1; ; tries++) {
+      try {
+        await this.doc.send(new TransactWriteCommand({ TransactItems: items }));
+        return;
+      } catch (e) {
+        // Refused because another write to the same record was under way: nothing was saved, so send it again.
+        if (tries === 4 || cancelledFor(e, "ConditionalCheckFailed") || !cancelledFor(e, "TransactionConflict")) throw e;
+        await new Promise((r) => setTimeout(r, 25 * 2 ** tries));
+      }
+    }
   }
 
   async deleteMany(keys: Array<{ pk: string; sk: string }>): Promise<void> {
@@ -215,7 +224,13 @@ export class Db {
 
 export function isConditionFailure(e: unknown): boolean {
   const name = (e as { name?: string })?.name ?? "";
-  return name === "ConditionalCheckFailedException" || name === "TransactionCanceledException";
+  return name === "ConditionalCheckFailedException" || cancelledFor(e, "ConditionalCheckFailed");
+}
+
+/** Was a transaction refused for this reason? */
+function cancelledFor(e: unknown, code: string): boolean {
+  const x = e as { name?: string; CancellationReasons?: Array<{ Code?: string }> } | undefined;
+  return x?.name === "TransactionCanceledException" && !!x.CancellationReasons?.some((r) => r.Code === code);
 }
 
 /** Strip the key attributes from a record. */

@@ -240,6 +240,91 @@ describe("questions, decisions and changes", () => {
     expect(seen).toEqual(made); // both, once each, in the order they were made
   });
 
+  it("a change still being saved holds nothing up and is not skipped, for as long as a request may run", async () => {
+    let now = new Date("2026-11-06T12:00:00Z");
+    const { svc, owner, site, user } = await setup({ now: () => now });
+    const agent = agentOf(owner);
+    now = new Date("2026-11-06T12:01:00Z");
+    let cursor = (await svc.changes(agent)).cursor;
+    const seen: string[] = [];
+    const poll = async () => {
+      const ch = await svc.changes(agent, cursor);
+      cursor = ch.cursor;
+      seen.push(...ch.events.filter((e) => e.type === "item.created").map((e) => e.itemId!));
+    };
+    // The event of the first report is timed at 12:01:00 and saved 14 seconds later. The second report is quick.
+    let second = "";
+    let held = false;
+    beforeSend(svc, async (c) => {
+      if (held || c.constructor.name !== "PutCommand" || !String((c.input as { Item?: { sk?: string } }).Item?.sk).startsWith("LOG#")) return;
+      held = true;
+      now = new Date("2026-11-06T12:01:05Z");
+      second = (await svc.createReport(user, { body: "The second", page })).id;
+      now = new Date("2026-11-06T12:01:14Z");
+      await poll();
+    });
+    const first = (await svc.createReport(user, { body: "The first", page })).id;
+    expect(seen).toEqual([]);
+    now = new Date("2026-11-06T12:01:30Z");
+    await poll();
+    expect(seen).toEqual([first, second]);
+  });
+
+  it("changes come a page at a time, in order across sites, each once", async () => {
+    let now = new Date("2026-11-06T12:00:00Z");
+    const { svc, owner, site, user } = await setup({ now: () => now });
+    const other = await svc.createSite(owner, { name: "Blog", origins: ["https://blog.example.com"] });
+    const made: string[] = [];
+    for (let i = 1; i <= 7; i++) {
+      now = new Date(Date.parse("2026-11-06T12:00:00Z") + i * 1000);
+      made.push((await svc.createReport(i % 3 ? user : widgetUser(other.id), { body: `Report ${i}`, page })).id);
+    }
+    now = new Date("2026-11-06T12:05:00Z");
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    for (let more = true; more; ) {
+      const ch = await svc.changes(agentOf(owner), cursor, 2);
+      expect(ch.events.length).toBeLessThanOrEqual(2);
+      more = ch.events.length > 0;
+      cursor = ch.cursor;
+      seen.push(...ch.events.filter((e) => e.type === "item.created").map((e) => e.itemId!));
+    }
+    expect(seen.filter((id) => made.includes(id))).toEqual(made);
+  });
+
+  it("an answer whose event can't be saved is not saved either, and can be given again", async () => {
+    const { svc, owner, site } = await setup();
+    const q = await svc.createItem(agentOf(owner), site.id, { kind: "decision", decision: { question: "Ship it?", options: [], blocking: false } }, { asker: { name: "lead" } });
+    let fail = true;
+    beforeSend(svc, (c) => {
+      if (fail && /^(Put|TransactWrite)Command$/.test(c.constructor.name)) throw new Error("the database is away");
+    });
+    await expect(svc.answer(owner, site.id, q.id, { text: "Yes" })).rejects.toThrow("the database is away");
+    expect((await svc.getItem(owner, site.id, q.id)).item.decision!.status).toBe("waiting");
+    fail = false;
+    const a = await svc.answer(owner, site.id, q.id, { text: "Yes" });
+    expect(a).toMatchObject({ status: "answered", decision: { status: "answered", answer: { text: "Yes" } } });
+    expect((await svc.getItem(owner, site.id, q.id)).item).toEqual(a);
+  });
+
+  it("a database busy with another write to the question is asked again, and is never taken for an answered question", async () => {
+    const { svc, owner, site } = await setup();
+    const ask = () => svc.createItem(agentOf(owner), site.id, { kind: "decision", decision: { question: "Ship it?", options: [], blocking: false } }, { asker: { name: "lead" } });
+    let busy = 0;
+    beforeSend(svc, (c) => {
+      if (c.constructor.name !== "TransactWriteCommand" || busy-- <= 0) return;
+      throw Object.assign(new Error("busy"), { name: "TransactionCanceledException", CancellationReasons: [{ Code: "TransactionConflict" }, { Code: "None" }] });
+    });
+    const one = await ask();
+    busy = 2;
+    expect((await svc.answer(owner, site.id, one.id, { text: "Yes" })).status).toBe("answered");
+    const two = await ask();
+    busy = 99;
+    await expect(svc.answer(owner, site.id, two.id, { text: "Yes" })).rejects.toThrow("busy");
+    busy = 0;
+    expect((await svc.getItem(owner, site.id, two.id)).item.decision!.status).toBe("waiting");
+  });
+
   it("of an answer and a withdrawal at the same moment, the first stands and the second is refused", async () => {
     const { svc, owner, site } = await setup();
     const agent = agentOf(owner);
@@ -254,7 +339,7 @@ describe("questions, decisions and changes", () => {
       // The other one has read the question as waiting; the first is saved before it writes.
       let done = false;
       beforeSend(svc, async (c) => {
-        if (done || c.constructor.name !== "UpdateCommand" || c.input.Key?.sk !== `ITEM#${q.id}`) return;
+        if (done || c.constructor.name !== "TransactWriteCommand") return;
         done = true;
         await act[first]();
       });

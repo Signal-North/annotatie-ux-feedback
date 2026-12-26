@@ -4,7 +4,7 @@ argument-hint: "[site]"
 ---
 
 Run **one tick** of the Annotatie liaison now. Load the `annotatie:chat-liaison` skill and follow its "One tick"
-section exactly: collect with `get_changes` from the ledger's cursor, deliver each new answer to its asker once,
+section exactly: collect its three reads, deliver each new answer to its asker once,
 note withdrawn questions, flag blocking questions past the chase interval, save `.annotatie/liaison.json`, and
 report one line.
 

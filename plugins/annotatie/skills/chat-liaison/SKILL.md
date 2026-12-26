@@ -19,19 +19,27 @@ Keep `.annotatie/liaison.json` in the project root (create `.annotatie/` and mak
 {
   "cursor": "<from get_changes>",
   "questions": {
-    "Q-12": { "asker": "builder-2", "summary": "Export nationality for all roles?", "blocking": true,
-              "asked_at": "2026-11-06T13:10:00Z", "status": "waiting", "delivered_at": null }
+    "<item_id>": { "question": "Q-12", "site": "<site id>", "asker": "builder-2", "summary": "Export nationality for all roles?",
+                   "blocking": true, "asked_at": "2026-11-06T13:10:00Z", "status": "waiting", "delivered_at": null }
   }
 }
 ```
+
+The key is the question's `item_id`: two sites can each have a Q-12.
 
 It holds ids, names, one-line summaries and times — never page content or users' words.
 
 ## One tick
 
-1. **Collect.** `get_changes` with the ledger's cursor (falls back to `list_questions` with `status: "waiting"`
-   plus `get_answers` with `since` if `get_changes` isn't available). Add any waiting question you haven't seen,
-   with its asker. Agents may also have told you by message: "Asked Q-12 (blocking): …" — add those too.
+1. **Collect,** in three reads:
+   - `list_questions` with `status: "waiting"`: add any question you haven't seen, with its asker. Agents may also
+     have told you by message: "Asked Q-12 (blocking): …".
+   - `get_answers` with `question_ids`: the `item_id` of every question the ledger has as `waiting`, up to 50 at a
+     time. What comes back is what to deliver, whatever the cursor says.
+   - `get_changes` with the ledger's cursor, again and again until it returns no events: a `question.answered` or
+     `question.withdrawn` whose item isn't in the ledger was asked and answered between two ticks. Get it with
+     `get_answers` by its item id. With no ledger yet, do this only for questions from agents you started. If
+     `get_changes` isn't available, leave this out and keep the cursor as it is.
 2. **Deliver each new answer** to its asker, exactly once:
    - Asker is a running agent (it appears in `ListAgents`) → `SendMessage` to it.
    - Asker has stopped → `SendMessage` to it anyway: that resumes it with its context.

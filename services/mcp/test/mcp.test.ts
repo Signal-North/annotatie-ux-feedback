@@ -148,6 +148,16 @@ describe("tools", () => {
     expect(got.item.portal).toBe(`${BASE}/board/#/sites/${siteId}/items/${reportId}`);
   });
 
+  it("list_sites says whether a reply goes out unchecked", async () => {
+    const auto = async () => data(await call(fullPat, "list_sites")).find((s: { id: string }) => s.id === siteId).auto_approve;
+    expect(await auto()).toBe(false);
+    await svc.setAutoApprove(owner, siteId, { on: true, until: new Date(Date.now() + ahead + 60_000).toISOString() });
+    expect(await auto()).toBe(true);
+    ahead += 61_000;
+    expect(await auto()).toBe(false); // it has run out
+    await svc.setAutoApprove(owner, siteId, { on: false });
+  });
+
   it("list_items says when the user last wrote, which is how a responder knows a report has something new", async () => {
     const at = async () => data(await call(fullPat, "list_items", { site: siteId, kind: "report" })).items.find((i: { id: string }) => i.id === reportId).last_user_message_at;
     const first = await at();
@@ -355,7 +365,14 @@ describe("questions", () => {
     const one = data(await call(fullPat, "get_answers", { question_ids: [ids[1]!], since: later.cursor }));
     expect(one.answers).toHaveLength(1);
     const rest = data(await call(fullPat, "get_answers", { since: one.cursor }));
-    expect(rest.answers.map((x: { question_id: string }) => x.question_id)).toEqual(expect.arrayContaining(ids));
+    expect(rest.answers.map((x: { question_id: string }) => x.question_id)).toEqual([second.question_id, ...ids]);
+    // Asked by id, an answer comes however old it is.
+    expect(data(await call(fullPat, "get_answers", { question_ids: [ids[0]!], since: rest.cursor })).answers).toHaveLength(1);
+    // A later edit of a withdrawn question is not a new answer.
+    ahead += 1000;
+    await svc.updateItem(owner, siteId, w.item_id ?? second.item_id, { title: "Ship today, or not" });
+    ahead += 21_000;
+    expect(data(await call(fullPat, "get_answers", { since: rest.cursor })).answers).toEqual([]);
   });
 
   it("a token that may only decide withdraws its question, and lists none", async () => {

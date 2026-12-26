@@ -206,6 +206,8 @@ export interface Item {
   lastUserMessageAt?: string;
   /** Last time the team published a user-visible message on it. */
   lastTeamReplyAt?: string;
+  /** When its decision was answered or withdrawn. */
+  answeredAt?: string;
 }
 
 /** One of a site user's own reports that changed since they were last shown updates (GET /api/w/updates). */

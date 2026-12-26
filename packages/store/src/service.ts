@@ -20,6 +20,7 @@ import {
   type ItemStatus,
   ITEM_STATUSES,
   isDone,
+  autoApproveInForce,
   LIMITS,
   type LogEvent,
   type Member,
@@ -73,7 +74,7 @@ export interface NotifyEvent {
 
 /** How far back the check for updates looks: the API's own request limit. */
 const SETTLE_MS = 10_000;
-/** How old a change is before an agent's feed gives it. Longer than any request here may run (the MCP function's 15 s is the longest). */
+/** How old a change is before an agent's feed gives it. Longer than any request by a person, a site's user or an agent may run (the MCP function's 15 s is the longest). */
 const FEED_SETTLE_MS = 20_000;
 
 const DEFAULT_PREFS: Preferences = { quietHours: null, push: { drafts: true, decisions: true } };
@@ -141,8 +142,8 @@ export class Service {
 
   // ------------------------------------------------------------------ log
 
-  async log(siteId: string, type: EventType, p: Principal, extra: Partial<LogEvent> = {}): Promise<LogEvent> {
-    const ev: LogEvent = {
+  private event(siteId: string, type: EventType, p: Principal, extra: Partial<LogEvent> = {}): LogEvent {
+    return {
       id: newId(this.now().getTime()),
       siteId,
       at: this.now().toISOString(),
@@ -151,6 +152,10 @@ export class Service {
       via: this.via(p),
       ...extra,
     };
+  }
+
+  async log(siteId: string, type: EventType, p: Principal, extra: Partial<LogEvent> = {}): Promise<LogEvent> {
+    const ev = this.event(siteId, type, p, extra);
     await this.db.put({ pk: `SITE#${siteId}`, sk: `LOG#${ev.id}`, ...ev });
     return ev;
   }
@@ -339,6 +344,11 @@ export class Service {
     await this.db.update(`SITE#${siteId}`, "META", { autoApprove: on, autoApproveUntil: until });
     await this.log(siteId, "site.auto_approve", p, { detail: { on, until } });
     return this.getSite(p, siteId);
+  }
+
+  /** Does an agent's reply on this site reach its user at once? */
+  autoApproves(site: Site): boolean {
+    return autoApproveInForce(site, this.opts.autoApproveAllowed, this.now());
   }
 
   // ------------------------------------------------------------------ site keys
@@ -558,7 +568,8 @@ export class Service {
   async getItem(p: Principal, siteId: string, itemId: string): Promise<{ item: Item; messages: Message[]; log?: LogEvent[] }> {
     await this.access(p, siteId, "viewer", "read");
     const item = await this.getItemRec(siteId, itemId);
-    const rows = await this.db.query<Message & Rec>(`ITEM#${itemId}`, { prefix: "MSG#" });
+    // Strongly consistent for an agent: it looks here for its own last reply before it writes one.
+    const rows = await this.db.query<Message & Rec>(`ITEM#${itemId}`, { prefix: "MSG#", consistent: p.kind === "agent" });
     let messages = rows.map((r) => strip<Message>(r)!);
     if (p.kind === "widget") {
       if (item.kind !== "report") throw new HttpError(404, "not_found");
@@ -1108,11 +1119,8 @@ export class Service {
     if (d.options.length && !option) throw new HttpError(400, "invalid_request", "Choose an option.");
     if (option && !d.options.some((o) => o.label === option)) throw new HttpError(400, "invalid_request", "No such option.");
     if (!d.options.length && !text) throw new HttpError(400, "invalid_request", "Write your answer.");
-    const at = this.now().toISOString();
-    const decision: Decision = { ...d, status: "answered", answer: { option, text, by: await this.personOf(p), at } };
-    const r = await this.settle(siteId, itemId, { decision, status: "answered", updatedAt: at, answeredAt: at }, "This decision is not waiting for an answer.");
-    await this.log(siteId, d.asker ? "question.answered" : "decision.answered", p, { itemId, detail: { option, asker: d.asker?.name } });
-    return teamItem(strip<ItemRec>(r)!);
+    const decision: Decision = { ...d, status: "answered", answer: { option, text, by: await this.personOf(p), at: this.now().toISOString() } };
+    return this.settle(p, item, decision, "answered", "This decision is not waiting for an answer.", d.asker ? "question.answered" : "decision.answered", { option, asker: d.asker?.name });
   }
 
   async withdrawQuestion(p: AgentPrincipal | PersonPrincipal, siteId: string, itemId: string, reason: unknown): Promise<Item> {
@@ -1121,25 +1129,36 @@ export class Service {
     const d = item.decision;
     if (!d) throw new HttpError(404, "not_found");
     if (d.status !== "waiting") throw new HttpError(409, "not_waiting", "This question is not waiting.");
-    const at = this.now().toISOString();
     const decision: Decision = { ...d, status: "withdrawn", withdrawnReason: str(reason, "reason", LIMITS.reason, true) };
-    const r = await this.settle(siteId, itemId, { decision, status: "resolved", updatedAt: at, answeredAt: at }, "This question is not waiting.");
-    await this.log(siteId, "question.withdrawn", p, { itemId, detail: { reason: decision.withdrawnReason } });
-    return teamItem(strip<ItemRec>(r)!);
+    return this.settle(p, item, decision, "resolved", "This question is not waiting.", "question.withdrawn", { reason: decision.withdrawnReason });
   }
 
-  /** Answer or withdraw a decision, only while it still waits: of two at the same moment, the first stands and the second is told. */
-  private async settle(siteId: string, itemId: string, set: Record<string, unknown>, taken: string): Promise<ItemRec & Rec> {
+  /**
+   * Answer or withdraw a decision, only while it still waits: of two at the same moment, the first stands and the second
+   * is told. The event is saved in the same write, so whoever waits for it in `changes` always gets it.
+   */
+  private async settle(p: PersonPrincipal | AgentPrincipal, item: ItemRec, decision: Decision, status: ItemStatus, taken: string, type: EventType, detail: LogEvent["detail"]): Promise<Item> {
+    const at = this.now().toISOString();
+    const ev = this.event(item.siteId, type, p, { itemId: item.id, detail });
     try {
-      return await this.db.update<ItemRec & Rec>(`SITE#${siteId}`, `ITEM#${itemId}`, set, {
-        condition: "#de.#st = :waiting",
-        names: { "#de": "decision", "#st": "status" },
-        values: { ":waiting": "waiting" },
-      });
+      await this.db.transact([
+        {
+          Update: {
+            TableName: this.db.table,
+            Key: { pk: `SITE#${item.siteId}`, sk: `ITEM#${item.id}` },
+            UpdateExpression: "SET #de = :de, #st = :st, updatedAt = :at, answeredAt = :at",
+            ConditionExpression: "#de.#st = :waiting",
+            ExpressionAttributeNames: { "#de": "decision", "#st": "status" },
+            ExpressionAttributeValues: { ":de": decision, ":st": status, ":at": at, ":waiting": "waiting" },
+          },
+        },
+        { Put: { TableName: this.db.table, Item: { pk: `SITE#${item.siteId}`, sk: `LOG#${ev.id}`, ...ev } } },
+      ]);
     } catch (e) {
       if (isConditionFailure(e)) throw new HttpError(409, "not_waiting", taken);
       throw e;
     }
+    return teamItem({ ...item, decision, status, updatedAt: at, answeredAt: at });
   }
 
   /** Decisions across the principal's sites (questions = decisions with an asker). `scope`: the right an agent needs. */
@@ -1206,14 +1225,15 @@ export class Service {
     // An id begins with its time (10 characters), and the cursor is an id: compare those, not `at`, which is read a moment later.
     const settled = newId(this.settledAt().getTime()).slice(0, 10);
     const sites = await this.mySites(p, false);
+    const most = Math.min(limit, 500);
     const events: LogEvent[] = [];
     for (const s of sites) {
       // Strongly consistent: the cursor moves past what a stale read missed.
-      const rows = await this.db.query<LogEvent & Rec>(`SITE#${s.id}`, { ...(since ? { after: `LOG#${since}` } : {}), prefix: "LOG#", consistent: true });
+      const rows = await this.db.query<LogEvent & Rec>(`SITE#${s.id}`, { ...(since ? { after: `LOG#${since}` } : {}), prefix: "LOG#", consistent: true, limit: most });
       events.push(...rows.map((r) => strip<LogEvent>(r)!).filter((e) => e.id < settled));
     }
     events.sort((a, b) => a.id.localeCompare(b.id));
-    const page = events.slice(0, Math.min(limit, 500));
+    const page = events.slice(0, most);
     const cursor = page.length ? page[page.length - 1]!.id : (since ?? newId(0));
     return { events: page, cursor };
   }

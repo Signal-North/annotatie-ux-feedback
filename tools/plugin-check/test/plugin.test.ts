@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, exist
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { ITEM_STATUSES, isDone } from "../../../packages/core/src/index.js";
 
 const repo = resolve(__dirname, "../../..");
 const plugin = join(repo, "plugins/annotatie");
@@ -47,6 +48,14 @@ describe("the install skill's examples", () => {
       expect(calls.length, fn).toBeGreaterThan(0);
       for (const c of calls) expect(c).toMatch(/\(\{ base,/);
     }
+  });
+});
+
+describe("the responder skill", () => {
+  it("lists every report that isn't resolved or closed", () => {
+    const skill = readFileSync(join(plugin, "skills/report-responder/SKILL.md"), "utf8");
+    const listed = /`status: "([a-z_,]+)"`, every page/.exec(skill)![1]!.split(",");
+    expect(listed.sort()).toEqual(ITEM_STATUSES.filter((s) => !isDone(s)).sort());
   });
 });
 
