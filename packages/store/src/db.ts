@@ -137,17 +137,16 @@ export class Db {
     if (sets.length) parts.push(`SET ${sets.join(", ")}`);
     if (removes.length) parts.push(`REMOVE ${removes.join(", ")}`);
     if (adds.length) parts.push(`ADD ${adds.join(", ")}`);
-    const r = await this.doc.send(
-      new UpdateCommand({
-        TableName: this.table,
-        Key: { pk, sk },
-        UpdateExpression: parts.join(" "),
-        ExpressionAttributeNames: names,
-        ...(Object.keys(values).length ? { ExpressionAttributeValues: values } : {}),
-        ConditionExpression: opts.condition ?? "attribute_exists(pk)",
-        ReturnValues: "ALL_NEW",
-      }),
-    );
+    const update = new UpdateCommand({
+      TableName: this.table,
+      Key: { pk, sk },
+      UpdateExpression: parts.join(" "),
+      ExpressionAttributeNames: names,
+      ...(Object.keys(values).length ? { ExpressionAttributeValues: values } : {}),
+      ConditionExpression: opts.condition ?? "attribute_exists(pk)",
+      ReturnValues: "ALL_NEW",
+    });
+    const r = await whenFree(() => this.doc.send(update));
     return r.Attributes as T;
   }
 
@@ -198,16 +197,7 @@ export class Db {
   }
 
   async transact(items: NonNullable<TransactWriteCommandInput["TransactItems"]>): Promise<void> {
-    for (let tries = 1; ; tries++) {
-      try {
-        await this.doc.send(new TransactWriteCommand({ TransactItems: items }));
-        return;
-      } catch (e) {
-        // Refused because another write to the same record was under way: nothing was saved, so send it again.
-        if (tries === 4 || cancelledFor(e, "ConditionalCheckFailed") || !cancelledFor(e, "TransactionConflict")) throw e;
-        await new Promise((r) => setTimeout(r, 25 * 2 ** tries));
-      }
-    }
+    await whenFree(() => this.doc.send(new TransactWriteCommand({ TransactItems: items })));
   }
 
   async deleteMany(keys: Array<{ pk: string; sk: string }>): Promise<void> {
@@ -225,6 +215,19 @@ export class Db {
 export function isConditionFailure(e: unknown): boolean {
   const name = (e as { name?: string })?.name ?? "";
   return name === "ConditionalCheckFailedException" || cancelledFor(e, "ConditionalCheckFailed");
+}
+
+/** A write refused because another to the same record was under way saved nothing: it is sent again, for up to 1.5 seconds. */
+async function whenFree<T>(send: () => Promise<T>): Promise<T> {
+  for (let wait = 50; ; wait *= 2) {
+    try {
+      return await send();
+    } catch (e) {
+      const busy = (e as { name?: string })?.name === "TransactionConflictException" || (cancelledFor(e, "TransactionConflict") && !isConditionFailure(e));
+      if (!busy || wait > 800) throw e;
+      await new Promise((r) => setTimeout(r, wait));
+    }
+  }
 }
 
 /** Was a transaction refused for this reason? */

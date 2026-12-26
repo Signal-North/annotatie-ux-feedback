@@ -366,6 +366,10 @@ describe("questions", () => {
     expect(one.answers).toHaveLength(1);
     const rest = data(await call(fullPat, "get_answers", { since: one.cursor }));
     expect(rest.answers.map((x: { question_id: string }) => x.question_id)).toEqual([second.question_id, ...ids]);
+    // One id that isn't there (its site is gone, say) doesn't hold back the others.
+    const some = data(await call(fullPat, "get_answers", { question_ids: ["no-such-item", ids[0]!] }));
+    expect(some.answers.map((x: { question_id: string }) => x.question_id)).toEqual([ids[0]]);
+    expect(some.not_found).toEqual(["no-such-item"]);
     // Asked by id, an answer comes however old it is.
     expect(data(await call(fullPat, "get_answers", { question_ids: [ids[0]!], since: rest.cursor })).answers).toHaveLength(1);
     // A later edit of a withdrawn question is not a new answer.

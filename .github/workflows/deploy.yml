@@ -82,7 +82,7 @@ jobs:
           OPT_route53_zone: ${{ vars.ROUTE53_ZONE }}
           OPT_cloudfront_free_plan: ${{ vars.CLOUDFRONT_FREE_PLAN }}
           OPT_cloudfront_free_plan_layout: ${{ vars.CLOUDFRONT_FREE_PLAN_LAYOUT }}
-          # A public repository's logs are public. As a repository secret (both workflows see it) the address is masked. The variable is read only when there is none: delete it once the secret is there.
+          # A public repository's logs are public. As a repository secret (both workflows see it) the address is masked in them. With no secret, the variable is used and shown, as before.
           ALARM_EMAIL: ${{ secrets.ALARM_EMAIL || vars.ALARM_EMAIL }}
         run: |
           opt=()

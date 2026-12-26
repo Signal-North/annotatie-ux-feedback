@@ -33,9 +33,11 @@ It holds ids, names, one-line summaries and times — never page content or user
 
 1. **Collect,** in three reads:
    - `list_questions` with `status: "waiting"`: add any question you haven't seen, with its asker. Agents may also
-     have told you by message: "Asked Q-12 (blocking): …".
+     have told you by message: "Asked Q-12 (<item_id>, blocking): …". If you have only the number, from an agent or
+     as a key in an older ledger, find its `item_id` with `list_questions` in any status.
    - `get_answers` with `question_ids`: the `item_id` of every question the ledger has as `waiting`, up to 50 at a
-     time. What comes back is what to deliver, whatever the cursor says.
+     time. What comes back is what to deliver, whatever the cursor says. One in `not_found` is on a site you no
+     longer reach: tell its asker, and mark it.
    - `get_changes` with the ledger's cursor, again and again until it returns no events: a `question.answered` or
      `question.withdrawn` whose item isn't in the ledger was asked and answered between two ticks. Get it with
      `get_answers` by its item id. With no ledger yet, do this only for questions from agents you started. If

@@ -323,6 +323,25 @@ describe("questions, decisions and changes", () => {
     await expect(svc.answer(owner, site.id, two.id, { text: "Yes" })).rejects.toThrow("busy");
     busy = 0;
     expect((await svc.getItem(owner, site.id, two.id)).item.decision!.status).toBe("waiting");
+    // The same for a plain update that meets a transaction.
+    let met = 0;
+    beforeSend(svc, (c) => {
+      if (c.constructor.name === "UpdateCommand" && met++ === 0) throw Object.assign(new Error("busy"), { name: "TransactionConflictException" });
+    });
+    expect((await svc.updateItem(owner, site.id, two.id, { title: "Ship it now?" })).title).toBe("Ship it now?");
+    expect(met).toBe(2);
+  });
+
+  it("an agent's reply is judged by the site's settings as they are, not as a stale read has them", async () => {
+    const { svc, owner, site, report } = await setup();
+    const reads: unknown[] = [];
+    beforeSend(svc, (c) => {
+      const i = c.input as { Key?: { pk?: string; sk?: string }; ConsistentRead?: boolean };
+      if (c.constructor.name === "GetCommand" && i.Key?.pk === `SITE#${site.id}` && i.Key.sk === "META") reads.push(i.ConsistentRead);
+    });
+    await svc.postMessage(agentOf(owner), site.id, report.id, { body: "Fixed", visibility: "user" });
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.every((r) => r === true)).toBe(true);
   });
 
   it("of an answer and a withdrawal at the same moment, the first stands and the second is refused", async () => {

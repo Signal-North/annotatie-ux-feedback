@@ -120,7 +120,8 @@ export class Service {
     const role = await this.role(p.userId, siteId);
     if (!role) throw new HttpError(404, "not_found");
     if (!roleAtLeast(role, needed)) throw new HttpError(403, "forbidden", `Needs the ${needed} role on this site.`);
-    const site = await this.siteRec(siteId);
+    // Strongly consistent for an agent: once auto-approve is switched off, no reply of its goes out unchecked.
+    const site = await this.siteRec(siteId, p.kind === "agent");
     if (!site) throw new HttpError(404, "not_found");
     return { site, role };
   }

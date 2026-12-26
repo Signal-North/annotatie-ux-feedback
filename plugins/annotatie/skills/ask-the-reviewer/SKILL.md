@@ -40,7 +40,7 @@ tap one. Make the recommended option the one you would defend.
 ## After you ask
 
 1. **Say it in one line** to whoever orchestrates you, if you can reach them (`SendMessage`):
-   "Asked Q-12 (blocking): <question>". The liaison delivers the answer back to you.
+   "Asked Q-12 (<item_id>, blocking): <question>". The liaison delivers the answer back to you.
 2. **Keep working on anything that doesn't depend on the answer.**
 3. **If everything depends on it,** end your turn with: "Blocked on Q-12: <question>. Done so far: …. Next,
    once answered: …".

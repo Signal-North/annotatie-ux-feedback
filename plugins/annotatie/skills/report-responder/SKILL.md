@@ -17,9 +17,11 @@ Load `using-annotatie` and `triage-reports` first if they aren't loaded. Their r
 ```json
 {
   "cursor": "<from get_changes>",
+  "last_tick": "<when the last finished tick began, ISO time>",
   "sites": ["<site ids this responder covers; empty = every site the connector can see>"],
   "handled": { "<item id>": { "number": 41, "site": "<site id>", "user_at": "<its last_user_message_at when you read it>",
-                             "last_event": "<event id, if an event brought you here>", "outcome": "replied" } }
+                             "last_event": "<event id, if an event brought you here>", "outcome": "replied",
+                             "waiting_on": "<item_id of the question or decision it waits for, or null>" } }
 }
 ```
 
@@ -29,21 +31,22 @@ Ids, numbers, times and one-word outcomes only — never users' words or page co
 
 1. **Collect,** in three reads, on the covered sites only:
    - **Reports:** `list_items` with `kind: "report"` and
-     `status: "open,waiting_on_us,in_progress,waiting_on_user,answered"`, every page of it (`next_offset`). A
-     report is work when it isn't in `handled`, when its entry says `started`, or when its `last_user_message_at`
-     is not the `user_at` there. The list is the whole truth each time, so a report missed once, or on a site
-     that joined later, is found on the next tick.
-   - **Answers you wait for:** `get_answers` with the site and the `question_ids` of its entries that say
-     `asked Q-n`.
+     `status: "open,waiting_on_us,in_progress,waiting_on_user,answered"`, every page of it (`limit: 200`,
+     `next_offset`). Again with `status: "resolved"` and `updated_since` the ledger's `last_tick`: a user may have
+     written just before a "fixed" reply went out. A report is work when it isn't in `handled`, when its entry
+     says `started`, or when its `last_user_message_at` is not the `user_at` there. The list is the whole truth
+     each time, so a report missed once, or on a site that joined later, is found on the next tick.
+   - **Answers you wait for:** `get_answers` with every entry's `waiting_on` as `question_ids`, up to 50 at a time.
    - **What else the reviewer did:** `get_changes` from the ledger's cursor, again and again until it returns no
      events. Keep `message.rejected` (they turned down a draft: read their reason, write again), and
-     `decision.answered` linked to a report you were holding for it, unless its entry has the same or a later
+     `decision.answered` whose item is an entry's `waiting_on`, unless that entry has the same or a later
      `last_event`. With no ledger yet, keep only the cursor.
 2. **Work each item once, oldest first.** Set its entry's `outcome` to `started`, leave the rest of the entry as it
-   is, and save. Then `get_item`, and read the thread before you write: if what the user said last is already
-   dealt with there (a reply or a draft that answers it, or a note saying why not), write nothing and go to step
-   4; if a note is there and the reply isn't, write only the reply. That is how a tick that was cut short, or a
-   first run, never answers twice. Then work it by `triage-reports` §2–§4: look at the capture before theorising,
+   is, and save. Then `get_item`, and read the whole thread before you write. Deal only with what isn't dealt with
+   there yet: a point any of the user's messages makes that no reply, waiting draft or note covers, a rejected
+   draft with no newer one, or the answer you waited for. If nothing is left, write nothing and go to step 4. If
+   the note is there and the reply isn't, write only the reply. That is how a tick that was cut short, or a first
+   run, never answers twice. Then work it by `triage-reports` §2–§4: look at the capture before theorising,
    decide, write the internal note, then the reply (`visibility: "user"`). Check the site's `auto_approve` in
    `list_sites`: **when it is on, your reply reaches the user at once, with no human check** — write only what
    you would send unchecked, and when in doubt write an internal note and ask the reviewer
@@ -52,8 +55,9 @@ Ids, numbers, times and one-word outcomes only — never users' words or page co
    follow `triage-reports`' fix row. Otherwise note the cause, ask the reviewer whether to fix, and tell the
    user only what is true now.
 4. **Record** each item in `handled` as soon as it is done: its outcome (`replied`, `fixing`, `asked Q-n`,
-   `noted`), `user_at` as `get_item` gave it in step 2, and `last_event` if an event brought you here. Save the
-   new cursor last, when every item from this tick is recorded.
+   `noted`), `user_at` as `get_item` gave it in step 2, `last_event` if an event brought you here, and
+   `waiting_on` (null when you wait for nothing). Save the new cursor and `last_tick` last, when every item from
+   this tick is recorded.
 5. **Report one line:** "Responder 14:05: #41 replied · #42 fixing (asked Q-7) · #43 rejected draft rewritten".
    Nothing new: "Responder 14:05: nothing new".
 
