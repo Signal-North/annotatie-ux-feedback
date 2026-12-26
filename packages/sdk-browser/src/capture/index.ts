@@ -90,7 +90,8 @@ export function partRecord(live: Element, copy: Element | null, viewportRect: Re
   const role = implicitRole(live);
   if (role) record.role = role;
   const name = blanked.fromLabel(accessibleName(live));
-  if (name) record.name = name.slice(0, 500);
+  // The server keeps at most 300 characters of the name (store service.ts parseCaptureIntent).
+  if (name) record.name = name.slice(0, 300);
   if (text) record.text = text;
   if (copy) record.outerHTML = copy.outerHTML.slice(0, 8192);
   return record;

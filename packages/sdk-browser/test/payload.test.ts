@@ -121,3 +121,13 @@ describe("with privacy mode on", () => {
     expect(p.copy).toContain("Profile");
   });
 });
+
+describe("a part named by a lot of text", () => {
+  it("sends a name no longer than the server keeps (300 characters)", async () => {
+    document.head.innerHTML = "<title>Race</title>";
+    document.body.innerHTML = `<main><section id="desk">${"<p>Boat 7 NZL 3rd 1.2 kn faster</p>".repeat(40)}</section></main>`;
+    const p = await payload(false, "#desk");
+    expect(p.part.name!.length).toBeGreaterThan(200);
+    expect(p.part.name!.length).toBeLessThanOrEqual(300);
+  });
+});

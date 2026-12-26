@@ -124,6 +124,7 @@ jobs:
             -var "aws_region=${{ vars.AWS_REGION }}" \
             -var "domain_name=${{ vars.DOMAIN_NAME }}" \
             -var "build_sha=${{ github.sha }}" \
+            -var "alarm_email=${{ vars.ALARM_EMAIL }}" \
             "${opt[@]}"
           tofu show -json tfplan > plan.json
           tofu show -no-color tfplan | tail -n 60 >> "$GITHUB_STEP_SUMMARY"
