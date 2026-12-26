@@ -9,6 +9,9 @@ With this plugin on, **questions for people don't go in the chat.** They go to t
 reviewer answers them — from a desk or a phone — and the answer comes back to you. Claude Code's question
 dialog (`AskUserQuestion`) is refused by the plugin's hook.
 
+If the note at the start of the session says the question gate is off, this skill is only for questions the person
+wants in the portal. Ask the others where they, or this project's own rules, want them.
+
 ## Before you ask
 
 - **Search first.** If the answer is in the code, the docs, the item's thread or an earlier answer

@@ -147,5 +147,6 @@ describe("session start", () => {
   it("says the gate is off when the opt-out is set", () => {
     const ctx = runHook("session-start.mjs", {}, { ANNOTATIE_LOCAL_QUESTIONS: "yes" }).hookSpecificOutput;
     expect(ctx.additionalContext).toMatch(/gate is OFF/);
+    expect(ctx.additionalContext).toMatch(/unless the site has auto-approve on/);
   });
 });

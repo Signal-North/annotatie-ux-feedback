@@ -33,14 +33,15 @@ site's display name. Offer your findings as the recommended option.
 
 ## 3. The site key — the private half never leaves the host
 
-1. Generate an Ed25519 key on this machine **by running code**, never by writing key material yourself. With
+1. Choose the untracked secrets file, and make sure git ignores it (`git check-ignore`) and doesn't already track it
+   (`git ls-files`). If either fails, stop and fix that first: no key is written before this holds.
+2. Generate an Ed25519 key on this machine **by running code**, never by writing key material yourself. With
    the Node SDK (step 4): a short script that calls `generateSiteKey()`, writes the private PEM straight into
-   the untracked secrets file as one line, base64 of the PEM (for example `.env` as
+   that file as one line, base64 of the PEM (for example `.env` as
    `ANNOTATIE_SITE_KEY=<base64>`; the route decodes it), and prints only `kid` and `publicKeyJwk`. The portal's
    How-to guide (`/board/#/guide`) has the exact command. Other stacks: the standard library (PHP
    `sodium_crypto_sign_keypair`, Python `cryptography`'s Ed25519, Go `crypto/ed25519`); the kid is the RFC 7638
    thumbprint, or any id of letters, digits, `.`, `_` and `-`.
-2. Make sure the secrets file is git-ignored (`git check-ignore`). If it isn't, stop and fix that first.
 3. `add_site_key` with the site, kid and **public** JWK (`kty`, `crv`, `x` only; the tool refuses `d`).
 4. Tell the person the production secret must be set in the deploy's secret store: give the exact variable
    name, never the value. Never print, log, commit or pass the private key to a tool.

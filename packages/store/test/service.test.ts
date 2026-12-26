@@ -181,8 +181,10 @@ describe("isolation (negative tests)", () => {
 
 describe("questions, decisions and changes", () => {
   it("an agent asks, a person answers, get_changes reports it", async () => {
-    const { svc, owner, site } = await setup();
+    let now = new Date("2026-11-06T12:00:00Z");
+    const { svc, owner, site } = await setup({ now: () => now });
     const agent = agentOf(owner);
+    now = new Date("2026-11-06T12:01:00Z");
     const start = await svc.changes(agent);
     const q = await svc.createItem(
       agent,
@@ -192,12 +194,78 @@ describe("questions, decisions and changes", () => {
     );
     expect(q.decision?.asker?.name).toBe("builder-2");
     expect(await code(svc.answer(owner, site.id, q.id, { option: "C" }))).toBe("invalid_request");
+    now = new Date("2026-11-06T12:01:01Z");
     const a = await svc.answer(owner, site.id, q.id, { option: "B", text: "Green fits" });
     expect(a.decision?.answer?.option).toBe("B");
+    expect(await svc.changes(agent, start.cursor)).toEqual({ events: [], cursor: start.cursor }); // too new to be sure of
+    now = new Date("2026-11-06T12:01:22Z");
     const ch = await svc.changes(agent, start.cursor);
     expect(ch.events.map((e) => e.type)).toEqual(["question.asked", "question.answered"]);
     expect((await svc.changes(agent, ch.cursor)).events).toHaveLength(0);
     expect(await svc.decisions(agent, { questionsOnly: true, status: "answered" })).toHaveLength(1);
+  });
+
+  it("a report that arrives on a site already read is given next time, however new the others are", async () => {
+    let now = new Date("2026-11-06T12:00:00Z");
+    const { svc, owner, site } = await setup({ now: () => now });
+    const other = await svc.createSite(owner, { name: "Blog", origins: ["https://blog.example.com"] });
+    const agent = agentOf(owner);
+    now = new Date("2026-11-06T12:01:00Z");
+    const start = await svc.changes(agent);
+    const [first, last] = (await svc.mySites(agent)).map((s) => s.id) as [string, string];
+    expect([first, last].sort()).toEqual([site.id, other.id].sort());
+
+    // While the sites are read one by one: a report on the one already read, then a later one on the one still to come.
+    const made: string[] = [];
+    let busy = false;
+    beforeSend(svc, async (c) => {
+      const pk = Object.values((c.input.ExpressionAttributeValues ?? {}) as Record<string, unknown>).find((v) => String(v).startsWith("SITE#"));
+      if (busy || made.length || c.constructor.name !== "QueryCommand" || pk !== `SITE#${last}`) return;
+      busy = true;
+      now = new Date("2026-11-06T12:01:01Z");
+      made.push((await svc.createReport(widgetUser(first), { body: "On the site already read", page })).id);
+      now = new Date("2026-11-06T12:01:02Z");
+      made.push((await svc.createReport(widgetUser(last), { body: "On the site read next", page })).id);
+      busy = false;
+    });
+    const seen: string[] = [];
+    let cursor = start.cursor;
+    for (const t of ["12:01:00", "12:01:10", "12:01:30", "12:02:00"]) {
+      if (made.length) now = new Date(`2026-11-06T${t}Z`);
+      const ch = await svc.changes(agent, cursor);
+      cursor = ch.cursor;
+      seen.push(...ch.events.filter((e) => e.type === "item.created").map((e) => e.itemId!));
+    }
+    expect(made).toHaveLength(2);
+    expect(seen).toEqual(made); // both, once each, in the order they were made
+  });
+
+  it("of an answer and a withdrawal at the same moment, the first stands and the second is refused", async () => {
+    const { svc, owner, site } = await setup();
+    const agent = agentOf(owner);
+    const ask = () =>
+      svc.createItem(agent, site.id, { kind: "decision", decision: { question: "Ship it?", options: [], blocking: false } }, { asker: { name: "lead" } });
+    for (const first of ["answer", "withdraw"] as const) {
+      const q = await ask();
+      const act = {
+        answer: () => svc.answer(owner, site.id, q.id, { text: "Yes, ship it" }),
+        withdraw: () => svc.withdrawQuestion(agent, site.id, q.id, "Decided myself"),
+      };
+      // The other one has read the question as waiting; the first is saved before it writes.
+      let done = false;
+      beforeSend(svc, async (c) => {
+        if (done || c.constructor.name !== "UpdateCommand" || c.input.Key?.sk !== `ITEM#${q.id}`) return;
+        done = true;
+        await act[first]();
+      });
+      expect(await code(first === "answer" ? act.withdraw() : act.answer())).toBe("not_waiting");
+      const { item } = await svc.getItem(owner, site.id, q.id);
+      expect(item.decision!.status).toBe(first === "answer" ? "answered" : "withdrawn");
+      expect(item.decision!.answer?.text).toBe(first === "answer" ? "Yes, ship it" : undefined);
+      const log = await svc.db.query<{ type: string; itemId?: string }>(`SITE#${site.id}`, { prefix: "LOG#" });
+      const ended = log.filter((e) => e.itemId === q.id && e.type !== "question.asked").map((e) => e.type);
+      expect(ended).toEqual([first === "answer" ? "question.answered" : "question.withdrawn"]);
+    }
   });
 
   it("a question with no options needs a written answer; withdraw takes it off the queue", async () => {
@@ -240,7 +308,8 @@ describe("tokens, invites, keys", () => {
   });
 
   it("an all-sites token sees a site created afterwards; a token with a list does not", async () => {
-    const { svc, owner, site } = await setup();
+    let ahead = 0;
+    const { svc, owner, site } = await setup({ now: () => new Date(Date.now() + ahead) });
     const all = await svc.createToken(owner, { name: "All", allSites: true, scopes: ["read"] });
     const some = await svc.createToken(owner, { name: "Some", sites: [site.id], scopes: ["read"] });
     expect(all.pat).toMatchObject({ allSites: true, sites: [] });
@@ -251,6 +320,7 @@ describe("tokens, invites, keys", () => {
     expect(pAll.sites).toBeNull();
     expect((await svc.mySites(pAll)).map((s) => s.id)).toEqual([site.id, later.id]);
     expect((await svc.mySites(pSome)).map((s) => s.id)).toEqual([site.id]);
+    ahead = 21_000;
     expect((await svc.changes(pAll)).events.some((e) => e.siteId === later.id)).toBe(true);
     expect((await svc.changes(pSome)).events.some((e) => e.siteId === later.id)).toBe(false);
     expect((await svc.listTokens(owner)).find((t) => t.name === "All")).toMatchObject({ allSites: true, sites: [] });

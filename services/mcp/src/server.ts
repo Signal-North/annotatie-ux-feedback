@@ -60,6 +60,7 @@ function itemView(item: Item, baseUrl: string) {
         }
       : undefined,
     counts: item.counts,
+    last_user_message_at: item.lastUserMessageAt,
     createdAt: item.createdAt,
     updatedAt: item.updatedAt,
     portal: `${baseUrl}/board/#/sites/${encodeURIComponent(item.siteId)}/items/${encodeURIComponent(item.id)}`,
@@ -378,7 +379,7 @@ export function createMcpServer(p: AgentPrincipal, { svc, captures, baseUrl }: M
     "get_changes",
     {
       description:
-        "Everything that changed on your sites since a cursor: new reports and messages, drafts published or rejected, statuses, questions asked, answered or withdrawn. via says how each was made: portal, agent, token or widget. Save the cursor and pass it next time.",
+        "Everything that changed on your sites since a cursor: new reports and messages, drafts published or rejected, statuses, questions asked, answered or withdrawn. via says how each was made: portal, agent, token or widget. A change is given about 20 seconds after it is made, so that none is ever skipped. Save the cursor and pass it next time.",
       inputSchema: { since: z.string().optional().describe("The cursor from the last call; omit for everything."), limit: z.number().int().min(1).max(500).optional() },
       annotations: { readOnlyHint: true },
     },
@@ -491,7 +492,7 @@ export function createMcpServer(p: AgentPrincipal, { svc, captures, baseUrl }: M
   server.registerTool(
     "get_answers",
     {
-      description: "Answers to questions asked with ask_reviewer: by question ids, by asker, or everything answered since a cursor. Returns the next cursor.",
+      description: "Answers to questions asked with ask_reviewer: by question ids, by asker, or everything answered since a cursor (by question id at once, otherwise about 20 seconds after). Returns the next cursor.",
       inputSchema: {
         question_ids: z.array(z.string()).max(50).optional(),
         asker: z.string().optional(),
@@ -501,6 +502,7 @@ export function createMcpServer(p: AgentPrincipal, { svc, captures, baseUrl }: M
       annotations: { readOnlyHint: true },
     },
     run(async (a) => {
+      const settled = svc.settledAt().toISOString();
       let qs = await svc.decisions(p, { questionsOnly: true, site: a.site, asker: a.asker });
       if (a.question_ids?.length) {
         const wanted = await Promise.all(a.question_ids.map((q) => resolveQuestion(q, a.site)));
@@ -509,9 +511,10 @@ export function createMcpServer(p: AgentPrincipal, { svc, captures, baseUrl }: M
       }
       const done = qs.filter((q) => q.item.decision!.status !== "waiting");
       const at = (q: (typeof qs)[number]) => q.item.decision!.answer?.at ?? q.item.updatedAt;
-      const fresh = a.since ? done.filter((q) => at(q) > a.since!) : done;
+      const fresh = done.filter((q) => (!a.since || at(q) > a.since) && (a.question_ids?.length || at(q) <= settled));
       fresh.sort((x, y) => at(x).localeCompare(at(y)));
-      const cursor = fresh.length ? at(fresh[fresh.length - 1]!) : (a.since ?? "");
+      // Asked by id, the cursor stays: moving it to these answers could pass another question's.
+      const cursor = (a.question_ids?.length ? undefined : fresh.map(at).pop()) ?? a.since ?? "";
       return json({
         cursor,
         answers: fresh.map(questionView),

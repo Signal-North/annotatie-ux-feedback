@@ -73,6 +73,8 @@ export interface NotifyEvent {
 
 /** How far back the check for updates looks: the API's own request limit. */
 const SETTLE_MS = 10_000;
+/** How old a change is before an agent's feed gives it. Longer than any request here may run (the MCP function's 15 s is the longest). */
+const FEED_SETTLE_MS = 20_000;
 
 const DEFAULT_PREFS: Preferences = { quietHours: null, push: { drafts: true, decisions: true } };
 
@@ -1108,7 +1110,7 @@ export class Service {
     if (!d.options.length && !text) throw new HttpError(400, "invalid_request", "Write your answer.");
     const at = this.now().toISOString();
     const decision: Decision = { ...d, status: "answered", answer: { option, text, by: await this.personOf(p), at } };
-    const r = await this.db.update<ItemRec & Rec>(`SITE#${siteId}`, `ITEM#${itemId}`, { decision, status: "answered", updatedAt: at, answeredAt: at });
+    const r = await this.settle(siteId, itemId, { decision, status: "answered", updatedAt: at, answeredAt: at }, "This decision is not waiting for an answer.");
     await this.log(siteId, d.asker ? "question.answered" : "decision.answered", p, { itemId, detail: { option, asker: d.asker?.name } });
     return teamItem(strip<ItemRec>(r)!);
   }
@@ -1121,9 +1123,23 @@ export class Service {
     if (d.status !== "waiting") throw new HttpError(409, "not_waiting", "This question is not waiting.");
     const at = this.now().toISOString();
     const decision: Decision = { ...d, status: "withdrawn", withdrawnReason: str(reason, "reason", LIMITS.reason, true) };
-    const r = await this.db.update<ItemRec & Rec>(`SITE#${siteId}`, `ITEM#${itemId}`, { decision, status: "resolved", updatedAt: at, answeredAt: at });
+    const r = await this.settle(siteId, itemId, { decision, status: "resolved", updatedAt: at, answeredAt: at }, "This question is not waiting.");
     await this.log(siteId, "question.withdrawn", p, { itemId, detail: { reason: decision.withdrawnReason } });
     return teamItem(strip<ItemRec>(r)!);
+  }
+
+  /** Answer or withdraw a decision, only while it still waits: of two at the same moment, the first stands and the second is told. */
+  private async settle(siteId: string, itemId: string, set: Record<string, unknown>, taken: string): Promise<ItemRec & Rec> {
+    try {
+      return await this.db.update<ItemRec & Rec>(`SITE#${siteId}`, `ITEM#${itemId}`, set, {
+        condition: "#de.#st = :waiting",
+        names: { "#de": "decision", "#st": "status" },
+        values: { ":waiting": "waiting" },
+      });
+    } catch (e) {
+      if (isConditionFailure(e)) throw new HttpError(409, "not_waiting", taken);
+      throw e;
+    }
   }
 
   /** Decisions across the principal's sites (questions = decisions with an asker). `scope`: the right an agent needs. */
@@ -1176,14 +1192,25 @@ export class Service {
     return out;
   }
 
-  /** Everything changed since a cursor (an event id), across the agent's sites. */
+  /**
+   * The time up to which every change is certainly saved, on every site. The sites are read one after another behind one
+   * cursor, and a change is saved a moment after it is timed: a cursor that passed this could skip one for good. Take it
+   * before the first read. What is newer is given next time.
+   */
+  settledAt(): Date {
+    return new Date(this.now().getTime() - FEED_SETTLE_MS);
+  }
+
+  /** Everything changed since a cursor (an event id), across the agent's sites, up to `settledAt`. */
   async changes(p: AgentPrincipal | PersonPrincipal, since?: string, limit = 100): Promise<{ events: LogEvent[]; cursor: string }> {
+    // An id begins with its time (10 characters), and the cursor is an id: compare those, not `at`, which is read a moment later.
+    const settled = newId(this.settledAt().getTime()).slice(0, 10);
     const sites = await this.mySites(p, false);
     const events: LogEvent[] = [];
     for (const s of sites) {
       // Strongly consistent: the cursor moves past what a stale read missed.
       const rows = await this.db.query<LogEvent & Rec>(`SITE#${s.id}`, { ...(since ? { after: `LOG#${since}` } : {}), prefix: "LOG#", consistent: true });
-      events.push(...rows.map((r) => strip<LogEvent>(r)!));
+      events.push(...rows.map((r) => strip<LogEvent>(r)!).filter((e) => e.id < settled));
     }
     events.sort((a, b) => a.id.localeCompare(b.id));
     const page = events.slice(0, Math.min(limit, 500));

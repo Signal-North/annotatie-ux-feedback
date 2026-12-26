@@ -43,7 +43,7 @@ It holds ids, names, one-line summaries and times — never page content or user
    > Note: "<note, if any>". Answered by <name> at <time UTC>. Act on this answer; record what you did in an
    > internal note on <related item>.
 
-   Then set `status: "answered"` and `delivered_at` in the ledger.
+   Then set `status: "answered"` and `delivered_at`, and save the ledger before the next one.
 3. **Withdrawn questions:** tell the asker it was withdrawn and why; mark it.
 4. **Chase, don't nag.** A blocking question waiting longer than the chase interval (default 2 h) gets one line
    in your report. Never re-ask it, never ask a duplicate, never answer it yourself.
