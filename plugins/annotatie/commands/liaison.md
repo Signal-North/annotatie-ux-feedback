@@ -13,4 +13,4 @@ You are now the **Annotatie chat liaison** for this session. Load the `annotatie
 3. Tell the person in one line: the role is on, the pacing, and how to stop it ("stop the liaison").
 
 Agents you start from now on should be told in their brief: "Ask questions with `ask_reviewer` using your own
-name as asker, tell me 'Asked Q-n', and don't poll — I deliver answers."
+name as asker, tell me 'Asked Q-n (its item_id)', and don't poll — I deliver answers."

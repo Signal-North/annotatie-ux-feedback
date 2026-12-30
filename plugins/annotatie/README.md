@@ -5,13 +5,16 @@ One install gives an agent the Annotatie connector, its skills, and the rules fo
 ## Install
 
 ```text
-/plugin marketplace add wraithrmm/annotatie-ux-feedback
+/plugin marketplace add Signal-North/annotatie-ux-feedback
 /plugin install annotatie@annotatie
 /mcp                      sign in to "annotatie" as yourself
 /annotatie:respond        in the session that answers reports (or /annotatie:respond 5m)
 /annotatie:install        in a site's repository, to put the widget on it
 /annotatie:liaison 5m     in the session that orchestrates other agents
 ```
+
+On the consent screen, tick **"All my sites, including ones I add later"** if you will add sites later. With
+only named sites ticked, the agent can't see a site you add in the portal afterwards until you connect it again.
 
 The repository is private: Claude Code clones it with your own git credentials (an SSH key in your agent, or
 `gh auth login` then `gh auth setup-git`). Turn on auto-update for the marketplace in `/plugin`, or run
@@ -25,14 +28,14 @@ at startup. To get the same in another repository's sessions, copy that file int
 
 A cloud session can't complete the connector's OAuth sign-in by itself, and a scheduled session has no one at
 the keyboard to do it. If the connector shows as needing authentication there, also add
-`https://annotatie.consulteasy.co.uk/mcp` as a custom connector at claude.ai/customize/connectors. That
+`https://feedback.signalnorth.co.uk/mcp` as a custom connector at claude.ai/customize/connectors. That
 connector's tools are named `mcp__annotatie__<tool>` rather than `mcp__plugin_annotatie_annotatie__<tool>`.
 
 ## What's in it
 
 | Part | What it does |
 |---|---|
-| `.mcp.json` | The connector: `https://annotatie.consulteasy.co.uk/mcp`, signed in through `/mcp` (OAuth). Tools appear as `mcp__plugin_annotatie_annotatie__<tool>` |
+| `.mcp.json` | The connector: `https://feedback.signalnorth.co.uk/mcp`, signed in through `/mcp` (OAuth). Tools appear as `mcp__plugin_annotatie_annotatie__<tool>` |
 | `skills/using-annotatie` | The rules for any Annotatie work, and which tool does what |
 | `skills/ask-the-reviewer` | How every question to a person is asked, waited on and resumed |
 | `skills/triage-reports` | Working a user's report: capture first, then answer, fix or ask |

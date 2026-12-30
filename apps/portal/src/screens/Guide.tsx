@@ -60,12 +60,13 @@ app.get("/annotatie/token", async (req, res) => {
   const user = req.user;                       // your signed-in user
   if (!user /* or not allowed to report */) return res.status(403).json({ error: "forbidden" });
   const assertion = signAssertion({
+    base: "${base}",
     siteId: process.env.ANNOTATIE_SITE_ID,
     kid: process.env.ANNOTATIE_SITE_KID,
     privateKey: Buffer.from(process.env.ANNOTATIE_SITE_KEY, "base64").toString(),
     user: { id: String(user.id), name: user.name, email: user.email },
   });
-  const t = await exchange({ assertion });
+  const t = await exchange({ base: "${base}", assertion });
   res.json({ access_token: t.access_token, expires_in: t.expires_in });
 });`;
 
@@ -88,7 +89,7 @@ app.get("/annotatie/token", async (req, res) => {
           <h2 class="sec-h">1. Add the Annotatie plugin to Claude Code</h2>
           <div class="card stack">
             <p>In Claude Code, run these two commands. The plugin brings the connector, the skills and the response loop.</p>
-            <Cmd label="Add the marketplace" text="/plugin marketplace add wraithrmm/annotatie-ux-feedback" />
+            <Cmd label="Add the marketplace" text="/plugin marketplace add Signal-North/annotatie-ux-feedback" />
             <Cmd label="Install the plugin" text="/plugin install annotatie@annotatie" />
             <p class="meta">The plugin's repository is private for now: your GitHub account needs read access to it. Ask the person who runs Annotatie for your organisation.</p>
           </div>
@@ -101,7 +102,7 @@ app.get("/annotatie/token", async (req, res) => {
                 Choose <b>annotatie</b>, then sign in with your passkey.
               </li>
               <li>
-                On <b>Allow an agent?</b>, tick the sites it may use. Leave <b>Set up sites</b> ticked if it should install the widget for you.
+                On <b>Allow an agent?</b>, tick the sites it may use, or all your sites, including ones you add later. Leave <b>Set up sites</b> ticked if it should install the widget for you.
               </li>
               <li>Allow. Claude now acts as you: everything it writes is signed with your name.</li>
             </ol>

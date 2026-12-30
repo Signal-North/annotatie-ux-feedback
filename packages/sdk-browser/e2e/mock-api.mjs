@@ -19,12 +19,61 @@ const JWK = process.env.SITE_PUBLIC_JWK ? JSON.parse(process.env.SITE_PUBLIC_JWK
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const bundle = await build({ entryPoints: [entry], bundle: true, write: false, format: "iife", target: ["es2020"], platform: "browser", minify: false, legalComments: "none" });
 const WIDGET_JS = bundle.outputFiles[0].text;
+const moduleEntry = fileURLToPath(new URL("../src/module.ts", import.meta.url));
+const moduleBundle = await build({ entryPoints: [moduleEntry], bundle: true, write: false, format: "esm", target: ["es2020"], platform: "browser", minify: false, legalComments: "none" });
+const WIDGET_MJS = moduleBundle.outputFiles[0].text;
 
 let state;
 function reset() {
-  state = { items: [], messages: [], tokens: new Map(), jtis: new Set(), objects: new Map(), next: 1, failNext: {} };
+  state = { items: [], messages: [], tokens: new Map(), jtis: new Set(), objects: new Map(), next: 1, failNext: {}, users: new Map() };
 }
 reset();
+
+// Updates on a person's reports (GET /api/w/updates): what the service does, in miniature. A person the
+// mock has not seen is a returning one (first-use dialogue done), so specs that do not ask see no dialogue.
+function siteUser(sub) {
+  let u = state.users.get(sub);
+  if (!u) {
+    const now = new Date().toISOString();
+    u = { toldAt: now, introAt: now };
+    state.users.set(sub, u);
+  }
+  return u;
+}
+const shownAt = (m) => m.releaseAt ?? m.publishedAt ?? m.createdAt;
+const shorten = (s) => {
+  const t = String(s).replace(/\s+/g, " ").trim();
+  return t.length > 280 ? `${t.slice(0, 279).trimEnd()}…` : t;
+};
+function updatesFor(sub) {
+  const u = siteUser(sub);
+  const now = Date.now();
+  const told = Date.parse(u.toldAt);
+  const mine = state.items.filter((i) => i.kind === "report" && i.reporter?.kind === "user" && i.reporter.id === sub);
+  const updates = [];
+  for (const item of mine) {
+    const msgs = visibleMessages(item.id)
+      .filter((m) => !(m.author.kind === "user" && m.author.id === sub) && Date.parse(shownAt(m)) > told && Date.parse(shownAt(m)) <= now)
+      .sort((a, b) => Date.parse(shownAt(a)) - Date.parse(shownAt(b)));
+    const status =
+      item.status === "resolved" && item.resolvedAt && Date.parse(item.resolvedAt) > told ? "resolved"
+      : item.status === "in_progress" && item.inProgressAt && Date.parse(item.inProgressAt) > told ? "in_progress"
+      : undefined;
+    if (!msgs.length && !status) continue;
+    const latest = msgs.at(-1);
+    const times = [latest && shownAt(latest), status === "resolved" ? item.resolvedAt : status === "in_progress" ? item.inProgressAt : undefined].filter(Boolean);
+    const at = new Date(Math.max(...times.map((t) => Date.parse(t)))).toISOString();
+    updates.push({
+      item,
+      replies: msgs.length,
+      authors: new Set(msgs.map((m) => `${m.author.kind}:${m.author.id}`)).size,
+      ...(latest ? { latest: { author: latest.author.name, body: shorten(latest.body), at: shownAt(latest) } } : {}),
+      ...(status ? { status } : {}),
+      at,
+    });
+  }
+  return { user: sub, asAt: new Date(now).toISOString(), since: u.toldAt, intro: !u.introAt && !mine.length, updates };
+}
 
 const json = (res, status, body, extra = {}) => {
   res.writeHead(status, { "content-type": "application/json", "x-request-id": randomUUID(), ...extra });
@@ -81,10 +130,14 @@ const server = createServer(async (req, res) => {
   cors(req, res);
   if (req.method === "OPTIONS") return json(res, 204);
   try {
-    // ---- the widget script, served from the API's own origin
+    // ---- the widget script and module, served from the API's own origin
     if (req.method === "GET" && url.pathname === "/sdk/v1/annotatie.js") {
       res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" });
       return res.end(WIDGET_JS);
+    }
+    if (req.method === "GET" && url.pathname === "/sdk/v1/annotatie-widget.mjs") {
+      res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" });
+      return res.end(WIDGET_MJS);
     }
 
     // ---- test hooks (not part of the contract)
@@ -93,7 +146,7 @@ const server = createServer(async (req, res) => {
       return json(res, 200, { ok: true });
     }
     if (url.pathname === "/__test/state") {
-      return json(res, 200, { items: state.items, messages: state.messages, objects: [...state.objects.keys()] });
+      return json(res, 200, { items: state.items, messages: state.messages, objects: [...state.objects.keys()], users: Object.fromEntries(state.users) });
     }
     if (url.pathname.startsWith("/__test/html/")) {
       const id = url.pathname.slice("/__test/html/".length);
@@ -108,12 +161,42 @@ const server = createServer(async (req, res) => {
       return json(res, 200, { ok: true });
     }
     if (url.pathname === "/__test/team-reply" && req.method === "POST") {
-      const { itemId, body, resolves } = JSON.parse((await readBody(req)).toString());
+      const { itemId, body, resolves, author, at } = JSON.parse((await readBody(req)).toString());
       const item = state.items.find((i) => i.id === itemId);
-      const now = new Date().toISOString();
-      state.messages.push({ id: randomUUID(), itemId, siteId: SITE, author: { kind: "team", id: "t1", name: "Sam Okafor" }, body, visibility: "user", state: "published", createdAt: now, publishedAt: now, releaseAt: now });
-      item.status = resolves ? "resolved" : "answered";
+      const now = at ?? new Date().toISOString();
+      const who = author ?? { kind: "team", id: "t1", name: "Sam Okafor" };
+      state.messages.push({ id: randomUUID(), itemId, siteId: SITE, author: who, body, visibility: "user", state: "published", createdAt: now, publishedAt: now, releaseAt: now });
+      if (who.kind === "team") {
+        item.status = resolves ? "resolved" : "answered";
+        item.lastTeamReplyAt = now;
+        if (resolves) item.resolvedAt = now;
+      }
       item.updatedAt = now;
+      return json(res, 200, { ok: true });
+    }
+    // The team sets a status: { itemId, status, at? }.
+    if (url.pathname === "/__test/status" && req.method === "POST") {
+      const { itemId, status, at } = JSON.parse((await readBody(req)).toString());
+      const item = state.items.find((i) => i.id === itemId);
+      const now = at ?? new Date().toISOString();
+      item.status = status;
+      if (status === "resolved") item.resolvedAt = now;
+      if (status === "in_progress") item.inProgressAt = now;
+      item.updatedAt = now;
+      return json(res, 200, { ok: true });
+    }
+    // A site user's record: { sub, toldAt?, introAt? } (introAt null: they have never seen the first-use dialogue).
+    if (url.pathname === "/__test/user" && req.method === "POST") {
+      const { sub, ...set } = JSON.parse((await readBody(req)).toString());
+      Object.assign(siteUser(sub), set);
+      return json(res, 200, state.users.get(sub));
+    }
+    // Reports and messages as they are, for the review screenshots: { items, messages }.
+    if (url.pathname === "/__test/seed" && req.method === "POST") {
+      const { items = [], messages = [] } = JSON.parse((await readBody(req)).toString());
+      state.items.push(...items);
+      state.messages.push(...messages);
+      state.next = Math.max(state.next, ...state.items.map((i) => i.number + 1));
       return json(res, 200, { ok: true });
     }
 
@@ -191,6 +274,18 @@ const server = createServer(async (req, res) => {
         uploads[f] = { url: `${BASE}/s3`, fields: { key, "Content-Type": f === "html" ? "text/html" : "image/webp", ...(f === "html" ? { "Content-Encoding": "gzip" } : {}), policy: "mock", "x-amz-signature": "mock" } };
       }
       return json(res, 201, { item, uploads });
+    }
+    if (req.method === "GET" && url.pathname === "/api/w/updates") {
+      return json(res, 200, updatesFor(who.sub));
+    }
+    if (req.method === "POST" && url.pathname === "/api/w/updates/seen") {
+      const { asAt, intro } = JSON.parse((await readBody(req)).toString() || "{}");
+      if (typeof asAt !== "string" || Number.isNaN(Date.parse(asAt))) return err(res, 422, "invalid_request");
+      const u = siteUser(who.sub);
+      const now = Date.now();
+      u.toldAt = new Date(Math.max(Date.parse(u.toldAt), Math.min(Date.parse(asAt), now))).toISOString();
+      if (intro === true && !u.introAt) u.introAt = new Date(now).toISOString();
+      return json(res, 204);
     }
     const id = parts[3];
     const item = state.items.find((i) => i.id === id);

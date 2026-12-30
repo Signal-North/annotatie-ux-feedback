@@ -3,7 +3,7 @@
 // and the widget, BASE/mcp for agents.
 import { createLocalJWKSet, createRemoteJWKSet, jwtVerify, type JWTPayload, type JWTVerifyGetKey } from "jose";
 import { AGENT_SCOPES, type AgentScope, HttpError } from "@annotatie/core";
-import type { AgentPrincipal, PersonPrincipal, WidgetPrincipal } from "./principal.js";
+import { sitesOf, type AgentPrincipal, type PersonPrincipal, type WidgetPrincipal } from "./principal.js";
 import type { Service } from "./service.js";
 
 export const PORTAL_CLIENT_ID = "annotatie-portal";
@@ -71,7 +71,7 @@ export async function mcpPrincipal(claims: JWTPayload & Record<string, unknown>,
     kind: "agent",
     userId: user.id,
     name: user.name,
-    sites: grant.sites,
+    sites: sitesOf(grant),
     scopes,
     via: { kind: "agent", clientName: grant.clientName, clientId: grant.clientId },
     grantId,

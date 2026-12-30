@@ -206,6 +206,36 @@ export interface Item {
   lastUserMessageAt?: string;
   /** Last time the team published a user-visible message on it. */
   lastTeamReplyAt?: string;
+  /** When its decision was answered or withdrawn. */
+  answeredAt?: string;
+}
+
+/** One of a site user's own reports that changed since they were last shown updates (GET /api/w/updates). */
+export interface ReportUpdate {
+  /** The report, as the widget sees it now. */
+  item: Item;
+  /** Replies the person can now see that arrived since, from anyone but themselves. */
+  replies: number;
+  /** How many different people wrote those replies. */
+  authors: number;
+  /** The newest of those replies, its text shortened to 280 characters with whitespace collapsed. */
+  latest?: { author: string; body: string; at: string };
+  /** A status the team gave the report since: resolved, or in progress. */
+  status?: "resolved" | "in_progress";
+  /** When the latest of these changes happened. */
+  at: string;
+}
+
+export interface WidgetUpdates {
+  /** The id of the person these are for: sent back when marking them as shown. */
+  user: string;
+  /** The time these go up to, a few seconds before the server looked: sent back to mark these as shown. */
+  asAt: string;
+  /** When the person was last shown updates (or first checked): the start of these. */
+  since: string;
+  /** The first-use explanation is due: never shown to them, and they have sent no report on this site. */
+  intro: boolean;
+  updates: ReportUpdate[];
 }
 
 export interface Message {
@@ -265,6 +295,8 @@ export interface PersonalAccessToken {
   id: string;
   name: string;
   sites: string[];
+  /** Every site the person belongs to, now and later; `sites` is then empty and not used. */
+  allSites?: boolean;
   scopes: AgentScope[];
   createdAt: string;
   expiresAt: string;
@@ -276,6 +308,8 @@ export interface AgentGrant {
   clientId: string;
   clientName: string;
   sites: string[];
+  /** Every site the person belongs to, now and later; `sites` is then empty and not used. */
+  allSites?: boolean;
   scopes: string[];
   createdAt: string;
   lastUsedAt?: string;

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, exist
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { ITEM_STATUSES, isDone } from "../../../packages/core/src/index.js";
 
 const repo = resolve(__dirname, "../../..");
 const plugin = join(repo, "plugins/annotatie");
@@ -32,6 +33,32 @@ function runHook(script: string, input: object, env: Record<string, string> = {}
 
 const ask = { hook_event_name: "PreToolUse", tool_name: "AskUserQuestion", tool_input: { questions: [] } };
 
+describe("the install skill's examples", () => {
+  const skill = readFileSync(join(plugin, "skills/install-sdk/SKILL.md"), "utf8");
+
+  it("name no deployment's address in a code block", () => {
+    const blocks = skill.match(/^ *```[\s\S]*?^ *```/gm) ?? [];
+    expect(blocks.length).toBeGreaterThan(1);
+    for (const b of blocks) expect(b).not.toMatch(/https?:\/\//i);
+  });
+
+  it("pass `base` to every Node function that would otherwise use the SDK's own default", () => {
+    for (const fn of ["createTokenHandler", "signAssertion", "exchange", "annotatieTag"]) {
+      const calls = skill.match(new RegExp(`${fn}\\(\\{[^}]*`, "g")) ?? [];
+      expect(calls.length, fn).toBeGreaterThan(0);
+      for (const c of calls) expect(c).toMatch(/\(\{ base,/);
+    }
+  });
+});
+
+describe("the responder skill", () => {
+  it("lists every report that isn't resolved or closed", () => {
+    const skill = readFileSync(join(plugin, "skills/report-responder/SKILL.md"), "utf8");
+    const listed = /`status: "([a-z_,]+)"`, every page/.exec(skill)![1]!.split(",");
+    expect(listed.sort()).toEqual(ITEM_STATUSES.filter((s) => !isDone(s)).sort());
+  });
+});
+
 describe("marketplace and manifest", () => {
   it("lists the plugin by the same name as its manifest", () => {
     const m = json(join(repo, ".claude-plugin/marketplace.json"));
@@ -45,7 +72,7 @@ describe("marketplace and manifest", () => {
   it("connects to the Annotatie MCP server over HTTPS", () => {
     const s = json(join(plugin, ".mcp.json")).mcpServers.annotatie;
     expect(s.type).toBe("http");
-    expect(s.url).toBe("https://annotatie.consulteasy.co.uk/mcp");
+    expect(s.url).toBe("https://feedback.signalnorth.co.uk/mcp");
     expect(JSON.stringify(s)).not.toMatch(/token|secret|authorization/i);
   });
 
@@ -129,5 +156,6 @@ describe("session start", () => {
   it("says the gate is off when the opt-out is set", () => {
     const ctx = runHook("session-start.mjs", {}, { ANNOTATIE_LOCAL_QUESTIONS: "yes" }).hookSpecificOutput;
     expect(ctx.additionalContext).toMatch(/gate is OFF/);
+    expect(ctx.additionalContext).toMatch(/unless the site has auto-approve on/);
   });
 });

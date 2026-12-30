@@ -40,7 +40,7 @@ describe("response-headers CloudFront Function", () => {
     },
   );
 
-  it.each(["/sdk/v1/annotatie.js", "/sdk/v1/annotatie-node.mjs"])("sets exactly the SDK set on %s", (uri) => {
+  it.each(["/sdk/v1/annotatie.js", "/sdk/v1/annotatie-widget.mjs", "/sdk/v1/annotatie-node.mjs"])("sets exactly the SDK set on %s", (uri) => {
     expect(flat(handler(event(uri)).headers)).toEqual(expected.sdk);
   });
 

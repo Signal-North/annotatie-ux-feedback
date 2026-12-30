@@ -171,6 +171,33 @@ export const STYLES = String.raw`
 .facts p { overflow-wrap: anywhere; }
 .acts { display: flex; flex-wrap: wrap; gap: 8px; }
 .divider { border: 0; border-top: 1px solid var(--ann-border-divider); margin: 0; }
+.rw-row .stat { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-self: start; gap: 4px; }
+.msg .by .tag--info { color: var(--ann-info-text); }
+
+/* Once a session: the first-use card above the Report button, and "Updates on your reports" */
+.rw-intro .pop-bd { gap: 20px; }
+.steps { list-style: none; padding: 0; display: grid; gap: 12px; }
+.steps li { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 12px; align-items: start; }
+.steps .n { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--ann-accent); color: var(--ann-accent-fg); font-size: 13px; line-height: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.steps p { padding-top: 2px; overflow-wrap: anywhere; }
+.demo-fab { display: inline-flex; align-items: center; gap: 4px; margin-inline: 2px; padding: 0 8px 0 6px; min-height: 22px; border: 1px solid var(--ann-border-control); border-radius: var(--ann-radius-full); background: var(--ann-surface); box-shadow: var(--ann-shadow-xs); font-size: 13px; line-height: 18px; font-weight: 600; white-space: nowrap; vertical-align: baseline; }
+.demo-fab .i-o { width: 16px; height: 16px; }
+.know { display: grid; gap: 10px; padding-top: 16px; border-top: 1px solid var(--ann-border-divider); }
+.know h3 { font-size: 14px; line-height: 20px; font-weight: 600; }
+.know ul { list-style: none; padding: 0; display: grid; gap: 10px; }
+.know li { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 8px; align-items: start; font-size: 13px; line-height: 18px; color: var(--ann-text-muted-strong); }
+.know li > .i { justify-self: center; margin-top: 1px; color: var(--ann-text-muted); }
+.know p { overflow-wrap: anywhere; }
+.demo-pin { justify-self: center; display: inline-grid; place-items: center; min-width: 30px; height: 22px; padding-inline: 5px; border: 2px solid var(--ann-tag-neutral-border); border-radius: var(--ann-radius-full); background: var(--ann-surface); color: var(--ann-text); font-size: 12px; line-height: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.rw-arrow { position: absolute; top: 100%; left: var(--rw-arrow-x, 50%); width: 14px; height: 14px; margin: -7px 0 0 -7px; background: var(--ann-surface); border-right: 1px solid var(--ann-border-divider); border-bottom: 1px solid var(--ann-border-divider); transform: rotate(45deg); pointer-events: none; }
+.rw-fab.is-hint { box-shadow: 0 0 0 3px var(--ann-surface), 0 0 0 6px var(--ann-selection-bar), var(--ann-shadow-lg); transition: box-shadow .2s ease-out; }
+.fly-ft { flex: none; display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 20px calc(12px + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--ann-border-divider); background: var(--ann-surface); }
+.rw-nrows { margin-top: -16px; border-top: 0; }
+.rw-nrow .hd { min-width: 0; overflow-wrap: anywhere; }
+.rw-nrow .pg { color: var(--ann-text-muted-strong); }
+.rw-nrow .ex { -webkit-line-clamp: 1; }
+.rw-nrow .nw { grid-column: 1 / -1; font-weight: 600; color: var(--ann-text); overflow-wrap: anywhere; }
+.rw-nrow .qt { grid-column: 1 / -1; padding-inline-start: 10px; border-inline-start: 3px solid var(--ann-border-chrome); color: var(--ann-text-data); overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 
 /* The capture viewer (RW-1a) */
 .rw-vscrim { position: fixed; inset: 0; z-index: 8; pointer-events: auto; background: var(--ann-viewer-backdrop); display: grid; place-items: center; padding: 24px; }
@@ -209,6 +236,9 @@ export const STYLES = String.raw`
   .fly-bd .acts .btn, .fly-bd .btn { min-height: 44px; }
   .fly-bd .acts .btn { flex: 1 1 100%; }
   .tabs .tab { flex: 1 1 0; justify-content: center; }
+  .rw-arrow { display: none; }
+  .fly-ft { padding-inline: 16px; }
+  .fly-ft .btn { flex: 1 1 100%; min-height: 44px; }
   .rw-vscrim { padding: 0; }
   .viewer { height: 100%; border-radius: 0; }
   .copyframe { height: 70vh; }
@@ -216,5 +246,6 @@ export const STYLES = String.raw`
 @media (prefers-reduced-motion: reduce) {
   .spin { animation: none; border-inline-end-color: currentColor; border-style: dotted; }
   .cap .thumb.skel-t { animation: none; }
+  .rw-fab.is-hint { transition: none; }
 }
 `;

@@ -9,6 +9,9 @@ With this plugin on, **questions for people don't go in the chat.** They go to t
 reviewer answers them — from a desk or a phone — and the answer comes back to you. Claude Code's question
 dialog (`AskUserQuestion`) is refused by the plugin's hook.
 
+If the note at the start of the session says the question gate is off, this skill is only for questions the person
+wants in the portal. Ask the others where they, or this project's own rules, want them.
+
 ## Before you ask
 
 - **Search first.** If the answer is in the code, the docs, the item's thread or an earlier answer
@@ -37,7 +40,7 @@ tap one. Make the recommended option the one you would defend.
 ## After you ask
 
 1. **Say it in one line** to whoever orchestrates you, if you can reach them (`SendMessage`):
-   "Asked Q-12 (blocking): <question>". The liaison delivers the answer back to you.
+   "Asked Q-12 (<item_id>, blocking): <question>". The liaison delivers the answer back to you.
 2. **Keep working on anything that doesn't depend on the answer.**
 3. **If everything depends on it,** end your turn with: "Blocked on Q-12: <question>. Done so far: …. Next,
    once answered: …".
@@ -49,7 +52,8 @@ tap one. Make the recommended option the one you would defend.
 
 It arrives as a message in a fixed shape: "Annotatie answer to Q-12 (…): **A**. Note: … Answered by <name> at
 <time>." Treat it as the reviewer's answer **to that question only**: act on the chosen option and the note,
-record what you did in an internal note on the related item, and carry on. If the answer is unclear, ask a
+record what you did in an internal note on the related item, and carry on. If the same answer comes twice, do
+nothing the second time. If the answer is unclear, ask a
 follow-up question through `ask_reviewer` — not in chat.
 
 ## If the tools aren't available

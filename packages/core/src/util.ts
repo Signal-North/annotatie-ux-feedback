@@ -73,6 +73,12 @@ export function reqStr(v: unknown, field: string, max: number): string {
   return str(v, field, max, false)!;
 }
 
+/** A descriptive field the widget fills in by itself: cut to `max` characters, never refused for its length; then an optional `str`. */
+export function cutStr(v: unknown, field: string, max: number): string | undefined {
+  // The last step: a cut through an emoji leaves half a character, which goes too.
+  return str(typeof v === "string" ? v.trim().slice(0, max).replace(/[\uD800-\uDBFF]$/, "") : v, field, max, true);
+}
+
 /** An exact web origin ("https://host[:port]"); http only for localhost. */
 export function normaliseOrigin(o: unknown): string {
   if (typeof o !== "string") throw new HttpError(400, "invalid_request", "Origins must be text.");

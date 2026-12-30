@@ -6,6 +6,7 @@ import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2, Context
 import { createLocalJWKSet, decodeJwt, exportJWK, jwtVerify, SignJWT, importPKCS8 } from "jose";
 import { Service, revokeGrantRecords } from "@annotatie/store";
 import { freshDb } from "../../../packages/store/test/helpers.js";
+import { consentPage } from "../src/pages.js";
 
 const BASE = "https://annotatie.consulteasy.co.uk"; // the handler's default
 let handleAuth: typeof import("../src/handler.js").handleAuth;
@@ -80,7 +81,11 @@ beforeAll(async () => {
 });
 
 /** Authorize → sign in with a recovery code → (consent) → code. Returns the code. */
-async function authorize(b: Browser, params: Record<string, string>, opts: { consent?: { sites: string[]; scopes: string[] } | "deny"; codeIndex: number }) {
+async function authorize(
+  b: Browser,
+  params: Record<string, string>,
+  opts: { consent?: { sites: string[]; scopes: string[]; allSites?: boolean } | "deny"; codeIndex: number; onConsent?: (path: string, html: string) => Promise<void> },
+) {
   let r = await b.req("GET", `/oauth/authorize?${new URLSearchParams(params)}`);
   expect(r.status).toBe(303);
   let loc = r.headers.location!;
@@ -95,8 +100,9 @@ async function authorize(b: Browser, params: Record<string, string>, opts: { con
         r = await b.req("POST", `${u.pathname}/recovery`, { form: { email: "riley@example.com", code: codes[opts.codeIndex]! } });
       } else if (page.text.includes("Allow an agent?")) {
         expect(page.text).toContain("Acme Shop");
+        await opts.onConsent?.(u.pathname, page.text);
         if (opts.consent === "deny") r = await b.req("POST", `${u.pathname}/abort`, { form: {} });
-        else r = await b.req("POST", `${u.pathname}/consent`, { form: { site: opts.consent!.sites, scope: opts.consent!.scopes } });
+        else r = await b.req("POST", `${u.pathname}/consent`, { form: { site: opts.consent!.sites, scope: opts.consent!.scopes, ...(opts.consent!.allSites ? { all_sites: "1" } : {}) } });
       } else throw new Error(`unexpected page ${page.text.slice(0, 200)}`);
     } else {
       r = await b.req("GET", u.pathname + u.search);
@@ -171,7 +177,48 @@ describe("an agent (MCP client)", () => {
     expect(after.status).toBe(400);
   });
 
-  it("can never get a token for the portal API, and deny ends the flow", async () => {
+  it("offers all sites unticked, refuses no choice at all, and records all sites when it is ticked", async () => {
+    const b = new Browser();
+    const client = (await b.req("POST", "/oauth/register", { json: { client_name: "Every site", redirect_uris: ["http://localhost:4321/cb"], token_endpoint_auth_method: "none" } })).json();
+    const { challenge } = pkce();
+    const granted = async () => (await svc.listAgents({ kind: "person", userId, name: "Riley Chen", via: { kind: "portal" } })).find((a) => a.clientId === client.client_id);
+    const redirect = await authorize(
+      b,
+      { client_id: client.client_id, response_type: "code", redirect_uri: "http://localhost:4321/cb", code_challenge: challenge, code_challenge_method: "S256", resource: `${BASE}/mcp` },
+      {
+        // the single-site tick is sent too: it is ignored
+        consent: { sites: [siteId], scopes: ["reply"], allSites: true },
+        codeIndex: 4,
+        onConsent: async (path, html) => {
+          const at = html.indexOf('name="all_sites"');
+          expect(at).toBeGreaterThan(0);
+          expect(at).toBeLessThan(html.indexOf('name="site"'));
+          const box = html.slice(html.lastIndexOf("<", at), html.indexOf(">", at));
+          expect(box).toContain('type="checkbox"');
+          expect(box).toContain('value="1"');
+          expect(box).not.toContain("checked");
+          expect(html).toContain("All my sites, including ones I add later");
+          const forms: Array<Record<string, string>> = [{ scope: "reply" }, { scope: "reply", all_sites: "0" }];
+          for (const form of forms) {
+            const none = await b.req("POST", `${path}/consent`, { form });
+            expect(none.status).toBe(400);
+            expect(none.text).toContain("Choose at least one site.");
+          }
+          expect(await granted()).toBeUndefined();
+        },
+      },
+    );
+    expect(redirect.searchParams.get("code")).toBeTruthy();
+    expect(await granted()).toMatchObject({ allSites: true, sites: [], scopes: ["read", "reply"] });
+  });
+
+  it("doesn't offer all sites to a person with none", () => {
+    const html = consentPage("u1", "Claude Code", []);
+    expect(html).not.toContain("all_sites");
+    expect(html).toContain("You don't belong to any site yet.");
+  });
+
+  it("can never get a token for the portal API,and deny ends the flow", async () => {
     const b = new Browser();
     const client = (await b.req("POST", "/oauth/register", { json: { client_name: "Sneaky", redirect_uris: ["http://127.0.0.1:9999/cb"], token_endpoint_auth_method: "none" } })).json();
     const { challenge } = pkce();

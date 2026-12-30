@@ -20,6 +20,7 @@ import {
   type ItemStatus,
   ITEM_STATUSES,
   isDone,
+  autoApproveInForce,
   LIMITS,
   type LogEvent,
   type Member,
@@ -27,6 +28,7 @@ import {
   type Passkey,
   type PersonalAccessToken,
   type Preferences,
+  type ReportUpdate,
   type Role,
   type Site,
   type SiteCounts,
@@ -34,6 +36,7 @@ import {
   type Via,
   type Visibility,
   canPublish,
+  cutStr,
   decideMessageState,
   newId,
   normaliseOrigin,
@@ -42,10 +45,12 @@ import {
   reqStr,
   roleAtLeast,
   str,
+  UNDO_WINDOW_MS,
   visibleToUsers,
+  type WidgetUpdates,
 } from "@annotatie/core";
-import { Db, type Rec, isConditionFailure, strip, ttlAt } from "./db.js";
-import type { AgentPrincipal, PersonPrincipal, Principal, WidgetPrincipal } from "./principal.js";
+import { Db, type Rec, isConditionFailure, strip, ttlAt, whenFree } from "./db.js";
+import { sitesOf, type AgentPrincipal, type PersonPrincipal, type Principal, type WidgetPrincipal } from "./principal.js";
 
 export interface ServiceOptions {
   /** The platform kill switch (OpenTofu auto_approve_allowed). */
@@ -67,10 +72,17 @@ export interface NotifyEvent {
   userIds: string[];
 }
 
+/** How far back the check for updates looks: the API's own request limit. */
+const SETTLE_MS = 10_000;
+/** How old a change is before an agent's feed gives it. Longer than any request by a person, a site's user or an agent may run (the MCP function's 15 s is the longest). */
+const FEED_SETTLE_MS = 20_000;
+
 const DEFAULT_PREFS: Preferences = { quietHours: null, push: { drafts: true, decisions: true } };
 
 type SiteRec = Site & { nextNumber?: number };
 type ItemRec = Item & { visibleCount?: number };
+/** A host-site user on one site: when they were last shown updates, and when the first-use explanation. */
+type SiteUserRec = { createdAt: string; toldAt: string; introAt?: string };
 
 export class Service {
   constructor(
@@ -85,7 +97,7 @@ export class Service {
   // ------------------------------------------------------------------ access
 
   private async role(userId: string, siteId: string): Promise<Role | undefined> {
-    const m = await this.db.get<{ role: Role }>(`SITE#${siteId}`, `MEMBER#${userId}`);
+    const m = await this.db.get<{ role: Role }>(`SITE#${siteId}`, `MEMBER#${userId}`, true);
     return m?.role;
   }
 
@@ -108,13 +120,14 @@ export class Service {
     const role = await this.role(p.userId, siteId);
     if (!role) throw new HttpError(404, "not_found");
     if (!roleAtLeast(role, needed)) throw new HttpError(403, "forbidden", `Needs the ${needed} role on this site.`);
-    const site = await this.siteRec(siteId);
+    // Strongly consistent for an agent: once auto-approve is switched off, no reply of its goes out unchecked.
+    const site = await this.siteRec(siteId, p.kind === "agent");
     if (!site) throw new HttpError(404, "not_found");
     return { site, role };
   }
 
-  private async siteRec(siteId: string): Promise<Site | undefined> {
-    const r = await this.db.get<SiteRec & Rec>(`SITE#${siteId}`, "META");
+  private async siteRec(siteId: string, consistent = false): Promise<Site | undefined> {
+    const r = await this.db.get<SiteRec & Rec>(`SITE#${siteId}`, "META", consistent);
     if (!r) return undefined;
     const { nextNumber: _n, ...site } = strip<SiteRec>(r)!;
     return site;
@@ -130,8 +143,8 @@ export class Service {
 
   // ------------------------------------------------------------------ log
 
-  async log(siteId: string, type: EventType, p: Principal, extra: Partial<LogEvent> = {}): Promise<LogEvent> {
-    const ev: LogEvent = {
+  private event(siteId: string, type: EventType, p: Principal, extra: Partial<LogEvent> = {}): LogEvent {
+    return {
       id: newId(this.now().getTime()),
       siteId,
       at: this.now().toISOString(),
@@ -140,6 +153,10 @@ export class Service {
       via: this.via(p),
       ...extra,
     };
+  }
+
+  async log(siteId: string, type: EventType, p: Principal, extra: Partial<LogEvent> = {}): Promise<LogEvent> {
+    const ev = this.event(siteId, type, p, extra);
     await this.db.put({ pk: `SITE#${siteId}`, sk: `LOG#${ev.id}`, ...ev });
     return ev;
   }
@@ -204,13 +221,14 @@ export class Service {
 
   // ------------------------------------------------------------------ sites
 
-  async mySites(p: PersonPrincipal | AgentPrincipal, withCounts = true): Promise<Site[]> {
-    const links = await this.db.query<Rec & { role: Role }>(`USER#${p.userId}`, { prefix: "SITE#" });
+  async mySites(p: PersonPrincipal | AgentPrincipal, withCounts = true, scope: AgentScope = "read"): Promise<Site[]> {
+    if (p.kind === "agent" && !p.scopes.has(scope)) throw new HttpError(403, "insufficient_scope", `This token lacks the ${scope} scope.`);
+    const links = await this.db.query<Rec & { role: Role }>(`USER#${p.userId}`, { prefix: "SITE#", consistent: true });
     const out: Site[] = [];
     for (const l of links) {
       const siteId = l.sk.slice(5);
       if (p.kind === "agent" && p.sites && !p.sites.includes(siteId)) continue;
-      const site = await this.siteRec(siteId);
+      const site = await this.siteRec(siteId, true);
       if (!site) continue;
       site.role = l.role;
       if (withCounts) site.counts = await this.siteCounts(siteId);
@@ -219,8 +237,8 @@ export class Service {
     return out.sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  private async siteItems(siteId: string): Promise<ItemRec[]> {
-    const rows = await this.db.query<ItemRec & Rec>(`SITE#${siteId}`, { prefix: "ITEM#" });
+  private async siteItems(siteId: string, consistent = false): Promise<ItemRec[]> {
+    const rows = await this.db.query<ItemRec & Rec>(`SITE#${siteId}`, { prefix: "ITEM#", consistent });
     return rows.map((r) => strip<ItemRec>(r)!);
   }
 
@@ -327,6 +345,11 @@ export class Service {
     await this.db.update(`SITE#${siteId}`, "META", { autoApprove: on, autoApproveUntil: until });
     await this.log(siteId, "site.auto_approve", p, { detail: { on, until } });
     return this.getSite(p, siteId);
+  }
+
+  /** Does an agent's reply on this site reach its user at once? Not near the end of a time limit, which could pass before the reply is saved. */
+  autoApproves(site: Site): boolean {
+    return autoApproveInForce(site, this.opts.autoApproveAllowed, new Date(this.now().getTime() + FEED_SETTLE_MS));
   }
 
   // ------------------------------------------------------------------ site keys
@@ -458,8 +481,17 @@ export class Service {
     const m = await this.db.get<Rec>(`SITE#${siteId}`, `MEMBER#${userId}`);
     if (!m) throw new HttpError(404, "not_found");
     if (m.role === "owner" && role !== "owner") await this.ensureAnotherOwner(siteId, userId);
-    await this.db.update(`SITE#${siteId}`, `MEMBER#${userId}`, { role });
-    await this.db.update(`USER#${userId}`, `SITE#${siteId}`, { role });
+    const set = {
+      TableName: this.db.table,
+      UpdateExpression: "SET #r = :r",
+      ExpressionAttributeNames: { "#r": "role" },
+      ExpressionAttributeValues: { ":r": role },
+      ConditionExpression: "attribute_exists(pk)",
+    };
+    await this.db.transact([
+      { Update: { ...set, Key: { pk: `SITE#${siteId}`, sk: `MEMBER#${userId}` } } },
+      { Update: { ...set, Key: { pk: `USER#${userId}`, sk: `SITE#${siteId}` } } },
+    ]);
     await this.log(siteId, "site.member", p, { detail: { userId, role } });
     return { userId, name: String(m.name), email: String(m.email), role: role as Role, addedAt: String(m.addedAt) };
   }
@@ -469,8 +501,10 @@ export class Service {
     const m = await this.db.get<Rec>(`SITE#${siteId}`, `MEMBER#${userId}`);
     if (!m) throw new HttpError(404, "not_found");
     if (m.role === "owner") await this.ensureAnotherOwner(siteId, userId);
-    await this.db.delete(`SITE#${siteId}`, `MEMBER#${userId}`);
-    await this.db.delete(`USER#${userId}`, `SITE#${siteId}`);
+    await this.db.transact([
+      { Delete: { TableName: this.db.table, Key: { pk: `SITE#${siteId}`, sk: `MEMBER#${userId}` } } },
+      { Delete: { TableName: this.db.table, Key: { pk: `USER#${userId}`, sk: `SITE#${siteId}` } } },
+    ]);
     await this.log(siteId, "site.member", p, { detail: { userId, removed: true } });
   }
 
@@ -535,7 +569,8 @@ export class Service {
   async getItem(p: Principal, siteId: string, itemId: string): Promise<{ item: Item; messages: Message[]; log?: LogEvent[] }> {
     await this.access(p, siteId, "viewer", "read");
     const item = await this.getItemRec(siteId, itemId);
-    const rows = await this.db.query<Message & Rec>(`ITEM#${itemId}`, { prefix: "MSG#" });
+    // Strongly consistent for an agent: it looks here for its own last reply before it writes one.
+    const rows = await this.db.query<Message & Rec>(`ITEM#${itemId}`, { prefix: "MSG#", consistent: p.kind === "agent" });
     let messages = rows.map((r) => strip<Message>(r)!);
     if (p.kind === "widget") {
       if (item.kind !== "report") throw new HttpError(404, "not_found");
@@ -599,8 +634,11 @@ export class Service {
       releaseAt: at,
       via: { kind: "widget" },
     };
-    await this.db.put({ pk: `SITE#${site.id}`, sk: `ITEM#${id}`, ...item });
-    await this.db.put({ pk: `ITEM#${id}`, sk: `MSG#${msg.id}`, ...msg });
+    // One write: nobody finds the report without its words.
+    await this.db.transact([
+      { Put: { TableName: this.db.table, Item: { pk: `SITE#${site.id}`, sk: `ITEM#${id}`, ...item } } },
+      { Put: { TableName: this.db.table, Item: { pk: `ITEM#${id}`, sk: `MSG#${msg.id}`, ...msg } } },
+    ]);
     await this.log(site.id, "item.created", p, { itemId: id, detail: { kind: "report", number } });
     return widgetItem(item);
   }
@@ -718,7 +756,9 @@ export class Service {
     if (body.status !== undefined) {
       if (!ITEM_STATUSES.includes(body.status as ItemStatus)) throw new HttpError(400, "invalid_request", `status must be one of ${ITEM_STATUSES.join(", ")}.`);
       set.status = body.status;
-      if (body.status === "resolved") set.resolvedAt = this.now().toISOString();
+      // For the widget's "Updates on your reports": when it moved, so the person is told once.
+      if (body.status === "resolved" && item.status !== "resolved") set.resolvedAt = this.now().toISOString();
+      if (body.status === "in_progress" && item.status !== "in_progress") set.inProgressAt = this.now().toISOString();
       if (body.status === "closed") {
         set.closedAt = this.now().toISOString();
         if (!item.resolvedAt) set.resolvedAt = set.closedAt;
@@ -761,6 +801,96 @@ export class Service {
     return widgetItem(strip<ItemRec>(r)!);
   }
 
+  // ------------------------------------------------------------------ updates on a person's reports (widget)
+
+  /** The person's record on this site; the first read makes it, so news starts from their first check. */
+  private async siteUser(p: WidgetPrincipal): Promise<SiteUserRec> {
+    const pk = `SITE#${p.siteId}`;
+    const sk = `SITEUSER#${p.userId}`;
+    const r = await this.db.get<SiteUserRec & Rec>(pk, sk, true);
+    if (r) return r;
+    const at = this.now().toISOString();
+    if (await this.db.putNew({ pk, sk, createdAt: at, toldAt: at })) return { createdAt: at, toldAt: at };
+    return (await this.db.get<SiteUserRec & Rec>(pk, sk, true))!;
+  }
+
+  /**
+   * What changed on the person's own reports since they were last shown it: replies they can now see from
+   * anyone else, and the team marking a report resolved or in progress. `intro` asks for the first-use
+   * explanation: never shown, and no reports yet.
+   */
+  async updatesFor(p: WidgetPrincipal): Promise<WidgetUpdates> {
+    await this.access(p, p.siteId, "viewer");
+    const rec = await this.siteUser(p);
+    const told = rec.toldAt;
+    // A save begun before this time has finished or failed, so none can land behind `told` and be missed; newer ones wait.
+    const asAt = new Date(Math.max(this.now().getTime() - SETTLE_MS, Date.parse(told)));
+    const isNews = (t: number) => t > Date.parse(told) && t <= asAt.getTime();
+    // Strongly consistent reads, here and for the messages: `told` moves past what a stale one missed.
+    const mine = (await this.siteItems(p.siteId, true)).filter((i) => i.kind === "report" && i.reporter?.kind === "user" && i.reporter.id === p.userId) as Array<
+      ItemRec & { resolvedAt?: string; inProgressAt?: string }
+    >;
+    const updates: ReportUpdate[] = [];
+    for (const i of mine) {
+      // An approved reply becomes visible 10 seconds after lastTeamReplyAt; only then can it be news.
+      const maybe =
+        (!!i.lastTeamReplyAt && Date.parse(i.lastTeamReplyAt) + UNDO_WINDOW_MS > Date.parse(told)) || (!!i.lastUserMessageAt && i.lastUserMessageAt > told);
+      const replies = maybe
+        ? (await this.db.query<Message & Rec>(`ITEM#${i.id}`, { prefix: "MSG#", consistent: true }))
+            .map((r) => strip<Message>(r)!)
+            .filter((m) => visibleToUsers(m, asAt) && m.releaseAt! > told && !(m.author.kind === "user" && m.author.id === p.userId))
+            .sort((a, b) => a.releaseAt!.localeCompare(b.releaseAt!) || a.id.localeCompare(b.id))
+        : [];
+      // A resolution may come with an approved reply, so it too is news only once that can't be undone.
+      const status =
+        i.status === "resolved" && !!i.resolvedAt && isNews(Date.parse(i.resolvedAt) + UNDO_WINDOW_MS)
+          ? "resolved"
+          : i.status === "in_progress" && !!i.inProgressAt && isNews(Date.parse(i.inProgressAt))
+            ? "in_progress"
+            : undefined;
+      if (!replies.length && !status) continue;
+      const latest = replies.at(-1);
+      const statusAt = status === "resolved" ? i.resolvedAt : status === "in_progress" ? i.inProgressAt : undefined;
+      updates.push({
+        item: widgetItem(i),
+        replies: replies.length,
+        authors: new Set(replies.map((m) => `${m.author.kind}:${m.author.id}`)).size,
+        ...(latest ? { latest: { author: latest.author.name, body: shorten(latest.body, 280), at: latest.releaseAt! } } : {}),
+        ...(status ? { status } : {}),
+        at: [latest?.releaseAt, statusAt].filter((t): t is string => !!t).sort().at(-1)!,
+      });
+    }
+    updates.sort((a, b) => b.at.localeCompare(a.at));
+    return { user: p.userId, asAt: asAt.toISOString(), since: told, intro: !rec.introAt && !mine.length, updates };
+  }
+
+  /**
+   * The person was shown the updates read at `asAt` (and, with `intro`, the first-use explanation). Only
+   * moves forward, and never past now, so news that arrived while the dialogue was open is kept for next time.
+   * `user` is who the dialogue was for: when the sign-in has changed since, nothing is marked.
+   */
+  async markUpdatesSeen(p: WidgetPrincipal, body: { asAt?: unknown; intro?: unknown; user?: unknown }): Promise<void> {
+    await this.access(p, p.siteId, "viewer");
+    const asAt = typeof body.asAt === "string" ? Date.parse(body.asAt) : Number.NaN;
+    if (Number.isNaN(asAt)) throw new HttpError(400, "invalid_request", "asAt must be the asAt time from the updates.");
+    if (body.intro !== undefined && typeof body.intro !== "boolean") throw new HttpError(400, "invalid_request", "intro must be true or false.");
+    if (body.user !== undefined && typeof body.user !== "string") throw new HttpError(400, "invalid_request", "user must be a person's id.");
+    if (body.user !== undefined && body.user !== p.userId) return;
+    const rec = await this.siteUser(p);
+    const now = this.now();
+    const told = new Date(Math.min(asAt, now.getTime())).toISOString();
+    const pk = `SITE#${p.siteId}`;
+    const sk = `SITEUSER#${p.userId}`;
+    if (body.intro === true && !rec.introAt) await this.db.update(pk, sk, { introAt: now.toISOString() });
+    if (told <= rec.toldAt) return;
+    try {
+      await this.db.update(pk, sk, { toldAt: told }, { condition: "#t < :told", names: { "#t": "toldAt" }, values: { ":told": told } });
+    } catch (e) {
+      // Another tab has already moved it as far or further.
+      if (!isConditionFailure(e)) throw e;
+    }
+  }
+
   // ------------------------------------------------------------------ messages and the gate
 
   async postMessage(p: Principal, siteId: string, itemId: string, body: { body?: unknown; visibility?: unknown; resolves?: unknown }): Promise<Message> {
@@ -782,7 +912,7 @@ export class Service {
       principal: p.kind,
       visibility,
       site,
-      autoApproveAllowed: this.opts.autoApproveAllowed,
+      autoApproveAllowed: this.autoApproves(site),
       now,
     });
     const at = now.toISOString();
@@ -801,7 +931,26 @@ export class Service {
       ...(resolves ? { resolves: true } : {}),
       via: this.via(p),
     };
-    await this.db.put({ pk: `ITEM#${itemId}`, sk: `MSG#${msg.id}`, ...msg });
+    const row = { pk: `ITEM#${itemId}`, sk: `MSG#${msg.id}`, ...msg };
+    if (decided.autoApproved) {
+      // Sent unchecked only while the site's setting is still the one read above. If it changed meanwhile, decide again.
+      try {
+        await this.db.transact([
+          {
+            ConditionCheck: {
+              TableName: this.db.table,
+              Key: { pk: `SITE#${siteId}`, sk: "META" },
+              ConditionExpression: "autoApprove = :on AND autoApproveUntil = :until",
+              ExpressionAttributeValues: { ":on": true, ":until": site.autoApproveUntil },
+            },
+          },
+          { Put: { TableName: this.db.table, Item: row } },
+        ]);
+      } catch (e) {
+        if (isConditionFailure(e)) return this.postMessage(p, siteId, itemId, body);
+        throw e;
+      }
+    } else await this.db.put(row);
 
     const set: Record<string, unknown> = { updatedAt: at };
     if (p.kind === "widget") {
@@ -841,16 +990,15 @@ export class Service {
       i++;
     }
     const { UpdateCommand } = await import("@aws-sdk/lib-dynamodb");
-    await this.db.doc.send(
-      new UpdateCommand({
-        TableName: this.db.table,
-        Key: { pk: `SITE#${siteId}`, sk: `ITEM#${itemId}` },
-        UpdateExpression: `SET ${sets.join(", ")}`,
-        ExpressionAttributeNames: names,
-        ExpressionAttributeValues: values,
-        ConditionExpression: "attribute_exists(pk)",
-      }),
-    );
+    const bump = new UpdateCommand({
+      TableName: this.db.table,
+      Key: { pk: `SITE#${siteId}`, sk: `ITEM#${itemId}` },
+      UpdateExpression: `SET ${sets.join(", ")}`,
+      ExpressionAttributeNames: names,
+      ExpressionAttributeValues: values,
+      ConditionExpression: "attribute_exists(pk)",
+    });
+    await whenFree(() => this.db.doc.send(bump));
   }
 
   private async getMessage(itemId: string, messageId: string): Promise<Message> {
@@ -899,7 +1047,8 @@ export class Service {
     }
     const itemSet: Record<string, unknown> = { updatedAt: at, lastTeamReplyAt: at };
     if (msg.resolves) {
-      Object.assign(itemSet, { status: "resolved", resolvedAt: at });
+      itemSet.status = "resolved";
+      if (item.status !== "resolved") itemSet.resolvedAt = at;
       // Undo within the 10 seconds puts the report back where it was.
       await this.db.update(`ITEM#${itemId}`, `MSG#${messageId}`, { resolvedFrom: item.status });
     } else if (["open", "waiting_on_us"].includes(item.status)) itemSet.status = "answered";
@@ -992,11 +1141,8 @@ export class Service {
     if (d.options.length && !option) throw new HttpError(400, "invalid_request", "Choose an option.");
     if (option && !d.options.some((o) => o.label === option)) throw new HttpError(400, "invalid_request", "No such option.");
     if (!d.options.length && !text) throw new HttpError(400, "invalid_request", "Write your answer.");
-    const at = this.now().toISOString();
-    const decision: Decision = { ...d, status: "answered", answer: { option, text, by: await this.personOf(p), at } };
-    const r = await this.db.update<ItemRec & Rec>(`SITE#${siteId}`, `ITEM#${itemId}`, { decision, status: "answered", updatedAt: at, answeredAt: at });
-    await this.log(siteId, d.asker ? "question.answered" : "decision.answered", p, { itemId, detail: { option, asker: d.asker?.name } });
-    return teamItem(strip<ItemRec>(r)!);
+    const decision: Decision = { ...d, status: "answered", answer: { option, text, by: await this.personOf(p), at: this.now().toISOString() } };
+    return this.settle(p, item, decision, "answered", "This decision is not waiting for an answer.", d.asker ? "question.answered" : "decision.answered", { option, asker: d.asker?.name });
   }
 
   async withdrawQuestion(p: AgentPrincipal | PersonPrincipal, siteId: string, itemId: string, reason: unknown): Promise<Item> {
@@ -1005,20 +1151,49 @@ export class Service {
     const d = item.decision;
     if (!d) throw new HttpError(404, "not_found");
     if (d.status !== "waiting") throw new HttpError(409, "not_waiting", "This question is not waiting.");
-    const at = this.now().toISOString();
     const decision: Decision = { ...d, status: "withdrawn", withdrawnReason: str(reason, "reason", LIMITS.reason, true) };
-    const r = await this.db.update<ItemRec & Rec>(`SITE#${siteId}`, `ITEM#${itemId}`, { decision, status: "resolved", updatedAt: at, answeredAt: at });
-    await this.log(siteId, "question.withdrawn", p, { itemId, detail: { reason: decision.withdrawnReason } });
-    return teamItem(strip<ItemRec>(r)!);
+    return this.settle(p, item, decision, "resolved", "This question is not waiting.", "question.withdrawn", { reason: decision.withdrawnReason });
   }
 
-  /** Decisions across the principal's sites (questions = decisions with an asker). */
-  async decisions(p: PersonPrincipal | AgentPrincipal, filter: { site?: string; status?: string; asker?: string; questionsOnly?: boolean } = {}) {
-    const sites = await this.mySites(p, false);
+  /**
+   * Answer or withdraw a decision, only while it still waits: of two at the same moment, the first stands and the second
+   * is told. The event is saved in the same write, so whoever waits for it in `changes` always gets it.
+   */
+  private async settle(p: PersonPrincipal | AgentPrincipal, item: ItemRec, decision: Decision, status: ItemStatus, taken: string, type: EventType, detail: LogEvent["detail"]): Promise<Item> {
+    const at = this.now().toISOString();
+    const ev = this.event(item.siteId, type, p, { itemId: item.id, detail });
+    try {
+      await this.db.transact([
+        {
+          Update: {
+            TableName: this.db.table,
+            Key: { pk: `SITE#${item.siteId}`, sk: `ITEM#${item.id}` },
+            UpdateExpression: "SET #de = :de, #st = :st, updatedAt = :at, answeredAt = :at",
+            ConditionExpression: "#de.#st = :waiting",
+            ExpressionAttributeNames: { "#de": "decision", "#st": "status" },
+            ExpressionAttributeValues: { ":de": decision, ":st": status, ":at": at, ":waiting": "waiting" },
+          },
+        },
+        { Put: { TableName: this.db.table, Item: { pk: `SITE#${item.siteId}`, sk: `LOG#${ev.id}`, ...ev } } },
+      ]);
+    } catch (e) {
+      if (isConditionFailure(e)) throw new HttpError(409, "not_waiting", taken);
+      throw e;
+    }
+    return teamItem({ ...item, decision, status, updatedAt: at, answeredAt: at });
+  }
+
+  /** Decisions across the principal's sites (questions = decisions with an asker). `scope`: the right an agent needs. */
+  async decisions(
+    p: PersonPrincipal | AgentPrincipal,
+    filter: { site?: string; status?: string; asker?: string; questionsOnly?: boolean } = {},
+    scope: AgentScope = "read",
+  ) {
+    const sites = await this.mySites(p, false, scope);
     const out: Array<{ site: Pick<Site, "id" | "name">; item: Item }> = [];
     for (const s of sites) {
       if (filter.site && s.id !== filter.site) continue;
-      for (const i of await this.siteItems(s.id)) {
+      for (const i of await this.siteItems(s.id, true)) {
         if (!i.decision) continue;
         if (filter.questionsOnly && !i.decision.asker) continue;
         if (filter.asker && i.decision.asker?.name !== filter.asker) continue;
@@ -1058,16 +1233,29 @@ export class Service {
     return out;
   }
 
-  /** Everything changed since a cursor (an event id), across the agent's sites. */
+  /**
+   * The time up to which every change is certainly saved, on every site. The sites are read one after another behind one
+   * cursor, and a change is saved a moment after it is timed: a cursor that passed this could skip one for good. Take it
+   * before the first read. What is newer is given next time.
+   */
+  settledAt(): Date {
+    return new Date(this.now().getTime() - FEED_SETTLE_MS);
+  }
+
+  /** Everything changed since a cursor (an event id), across the agent's sites, up to `settledAt`. */
   async changes(p: AgentPrincipal | PersonPrincipal, since?: string, limit = 100): Promise<{ events: LogEvent[]; cursor: string }> {
+    // An id begins with its time (10 characters), and the cursor is an id: compare those, not `at`, which is read a moment later.
+    const settled = newId(this.settledAt().getTime()).slice(0, 10);
     const sites = await this.mySites(p, false);
+    const most = Math.min(limit, 500);
     const events: LogEvent[] = [];
     for (const s of sites) {
-      const rows = await this.db.query<LogEvent & Rec>(`SITE#${s.id}`, since ? { after: `LOG#${since}`, prefix: "LOG#" } : { prefix: "LOG#" });
-      events.push(...rows.map((r) => strip<LogEvent>(r)!));
+      // Strongly consistent: the cursor moves past what a stale read missed.
+      const rows = await this.db.query<LogEvent & Rec>(`SITE#${s.id}`, { ...(since ? { after: `LOG#${since}` } : {}), prefix: "LOG#", consistent: true, limit: most });
+      events.push(...rows.map((r) => strip<LogEvent>(r)!).filter((e) => e.id < settled));
     }
     events.sort((a, b) => a.id.localeCompare(b.id));
-    const page = events.slice(0, Math.min(limit, 500));
+    const page = events.slice(0, most);
     const cursor = page.length ? page[page.length - 1]!.id : (since ?? newId(0));
     return { events: page, cursor };
   }
@@ -1083,10 +1271,14 @@ export class Service {
     });
   }
 
-  async createToken(p: PersonPrincipal, body: { name?: unknown; sites?: unknown; scopes?: unknown; expiresInDays?: unknown }) {
+  async createToken(p: PersonPrincipal, body: { name?: unknown; sites?: unknown; allSites?: unknown; scopes?: unknown; expiresInDays?: unknown }) {
     const name = reqStr(body.name, "name", LIMITS.name);
-    const sites = Array.isArray(body.sites) ? body.sites.map(String) : [];
-    if (!sites.length) throw new HttpError(400, "invalid_request", "Choose at least one site.");
+    const allSites = body.allSites === true;
+    const sites = !allSites && Array.isArray(body.sites) ? body.sites.map(String) : [];
+    if (allSites) {
+      const mine = await this.mySites(p, false);
+      if (!mine.some((s) => s.role && roleAtLeast(s.role, "member"))) throw new HttpError(403, "forbidden", "Needs the member role on at least one site.");
+    } else if (!sites.length) throw new HttpError(400, "invalid_request", "Choose at least one site.");
     for (const s of sites) await this.access(p, s, "member");
     const scopes = parseScopes(body.scopes);
     const days = Number(body.expiresInDays ?? 90);
@@ -1095,7 +1287,7 @@ export class Service {
     const hash = sha256(token);
     const id = newId(this.now().getTime());
     const expiresAt = new Date(this.now().getTime() + days * 86400_000).toISOString();
-    const pat: PersonalAccessToken = { id, name, sites, scopes, createdAt: this.now().toISOString(), expiresAt };
+    const pat: PersonalAccessToken = { id, name, sites, ...(allSites ? { allSites } : {}), scopes, createdAt: this.now().toISOString(), expiresAt };
     await this.db.put({ pk: `PAT#${hash}`, sk: "META", ...pat, userId: p.userId, ttl: ttlAt(expiresAt) });
     await this.db.put({ pk: `USER#${p.userId}`, sk: `PAT#${id}`, ...pat, hash, ttl: ttlAt(expiresAt) });
     return { token, pat };
@@ -1125,7 +1317,7 @@ export class Service {
       kind: "agent",
       userId: r.userId,
       name: user.name,
-      sites: r.sites,
+      sites: sitesOf(r),
       scopes: new Set(r.scopes),
       via: { kind: "token", clientName: r.name, clientId: `pat:${r.id}` },
       patId: r.id,
@@ -1134,7 +1326,7 @@ export class Service {
 
   // ------------------------------------------------------------------ connected agents (OAuth grants)
 
-  async recordGrant(userId: string, g: { grantId: string; clientId: string; clientName: string; sites: string[]; scopes: string[] }) {
+  async recordGrant(userId: string, g: { grantId: string; clientId: string; clientName: string; sites: string[]; allSites?: boolean; scopes: string[] }) {
     const at = this.now().toISOString();
     await this.db.put({ pk: `GRANT#${g.grantId}`, sk: "META", userId, ...g, createdAt: at });
     await this.db.put({ pk: `USER#${userId}`, sk: `GRANT#${g.grantId}`, ...g, createdAt: at });
@@ -1418,7 +1610,7 @@ function parsePage(v: unknown): Item["page"] {
   } catch {
     throw new HttpError(400, "invalid_request", "page.url must be a URL.");
   }
-  return { url, path, title: str(o.title, "page.title", 300, true), route: str(o.route, "page.route", 200, true) };
+  return { url, path, title: cutStr(o.title, "page.title", 300), route: cutStr(o.route, "page.route", 200) };
 }
 
 function parseAnchor(v: unknown): Item["anchor"] {
@@ -1453,12 +1645,12 @@ function parseCaptureIntent(v: unknown): Capture | undefined {
   const sc = (ctx.scroll ?? {}) as Record<string, unknown>;
   const context = {
     url: reqStr(ctx.url, "capture.context.url", 2000),
-    route: str(ctx.route, "route", 200, true),
-    title: str(ctx.title, "title", 300, true),
+    route: cutStr(ctx.route, "route", 200),
+    title: cutStr(ctx.title, "title", 300),
     viewport: { width: n(vp.width), height: n(vp.height) },
     devicePixelRatio: n(ctx.devicePixelRatio) || 1,
     scroll: { x: n(sc.x), y: n(sc.y) },
-    userAgent: str(ctx.userAgent, "userAgent", 500, true),
+    userAgent: cutStr(ctx.userAgent, "userAgent", 500),
     buildId: str(ctx.buildId, "buildId", 100, true),
     capturedAt: str(ctx.capturedAt, "capturedAt", 40, true) ?? new Date().toISOString(),
     method: method as "dom" | "screen" | "none",
@@ -1478,9 +1670,8 @@ function parseCaptureIntent(v: unknown): Capture | undefined {
       selector: reqStr(pr.selector, "part.selector", 2000),
       label: str(pr.label, "part.label", 300, true),
       box: { page: rect(box.page), screenshot: rect(box.screenshot) },
-      role: str(pr.role, "part.role", 60, true),
-      // Trimmed like text, outerHTML and ancestors, never refused: a part named by its text can be long.
-      name: typeof pr.name === "string" ? pr.name.trim().slice(0, 300).trim() || undefined : undefined,
+      role: cutStr(pr.role, "part.role", 60),
+      name: cutStr(pr.name, "part.name", 300),
       text: typeof pr.text === "string" ? pr.text.slice(0, 500) : undefined,
       outerHTML: typeof pr.outerHTML === "string" ? pr.outerHTML.slice(0, 8192) : undefined,
       ancestors: Array.isArray(pr.ancestors) ? pr.ancestors.slice(0, 30).map((a) => String(a).slice(0, 200)) : undefined,
@@ -1519,8 +1710,13 @@ function parseDecision(v: unknown, asker?: Decision["asker"]): Decision {
 }
 
 function summarise(text: string): string {
+  return shorten(text, 80);
+}
+
+/** One line of at most `max` characters, whitespace collapsed. */
+function shorten(text: string, max: number): string {
   const one = text.replace(/\s+/g, " ").trim();
-  return one.length > 80 ? `${one.slice(0, 77)}…` : one;
+  return one.length > max ? `${one.slice(0, max - 3)}…` : one;
 }
 
 function sha256(s: string | Buffer): string {

@@ -19,23 +19,37 @@ Keep `.annotatie/liaison.json` in the project root (create `.annotatie/` and mak
 {
   "cursor": "<from get_changes>",
   "questions": {
-    "Q-12": { "asker": "builder-2", "summary": "Export nationality for all roles?", "blocking": true,
-              "asked_at": "2026-11-06T13:10:00Z", "status": "waiting", "delivered_at": null }
+    "<item_id>": { "question": "Q-12", "site": "<site id>", "asker": "builder-2", "summary": "Export nationality for all roles?",
+                   "blocking": true, "asked_at": "2026-11-06T13:10:00Z", "status": "waiting", "delivered_at": null }
   }
 }
 ```
+
+The key is the question's `item_id`: two sites can each have a Q-12.
 
 It holds ids, names, one-line summaries and times — never page content or users' words.
 
 ## One tick
 
-1. **Collect.** `get_changes` with the ledger's cursor (falls back to `list_questions` with `status: "waiting"`
-   plus `get_answers` with `since` if `get_changes` isn't available). Add any waiting question you haven't seen,
-   with its asker. Agents may also have told you by message: "Asked Q-12 (blocking): …" — add those too.
+1. **Collect,** in three reads:
+   - `list_questions` with `status: "waiting"`: add any question you haven't seen, with its asker. Agents may also
+     have told you by message: "Asked Q-12 (<item_id>, blocking): …". If you have only the number, from an agent or
+     as a key in an older ledger, find its `item_id` with `list_questions` in any status.
+   - `get_answers` with `question_ids`: the `item_id` of every question the ledger has as `waiting`, up to 50 at a
+     time. What comes back is what to deliver, whatever the cursor says. One in `not_found` is on a site you
+     can't reach now: tell its asker once, and leave it `waiting`, since access can come back. One in `ambiguous`
+     needs its item id.
+   - `get_changes` with the ledger's cursor, again and again until it returns no events: a `question.answered` or
+     `question.withdrawn` whose item isn't in the ledger was asked and answered between two ticks. Get it with
+     `get_answers` by its item id. With no ledger yet, do this only for questions from agents you started. If
+     `get_changes` isn't available, leave this out and keep the cursor as it is.
 2. **Deliver each new answer** to its asker, exactly once:
+   - The question names an asker `session` that isn't yours → leave it `waiting` and say so in your report line. Its
+     agents can have the same names as yours, and it isn't yours to act on.
    - Asker is a running agent (it appears in `ListAgents`) → `SendMessage` to it.
    - Asker has stopped → `SendMessage` to it anyway: that resumes it with its context.
-   - Asker is `lead` (you) → act on it yourself.
+   - Asker is `lead` (you) → act on it yourself, unless a note on the related item shows you already did. If it names
+     no `session` and you didn't ask it, treat it as another session's.
    - Asker unknown or gone for good → tell the person in your report line; don't guess a recipient.
 
    The message, always in this shape:
@@ -43,7 +57,7 @@ It holds ids, names, one-line summaries and times — never page content or user
    > Note: "<note, if any>". Answered by <name> at <time UTC>. Act on this answer; record what you did in an
    > internal note on <related item>.
 
-   Then set `status: "answered"` and `delivered_at` in the ledger.
+   Then set `status: "answered"` and `delivered_at`, and save the ledger before the next one.
 3. **Withdrawn questions:** tell the asker it was withdrawn and why; mark it.
 4. **Chase, don't nag.** A blocking question waiting longer than the chase interval (default 2 h) gets one line
    in your report. Never re-ask it, never ask a duplicate, never answer it yourself.

@@ -57,7 +57,8 @@ export interface ConsentSite {
 
 export function consentPage(uid: string, clientName: string, sites: ConsentSite[]): string {
   const siteRows = sites.length
-    ? sites
+    ? `<label class="check"><input type="checkbox" name="all_sites" value="1"> <span>All my sites, including ones I add later <span class="meta">(the ticks below are then not used)</span></span></label>\n` +
+      sites
         .map(
           (s, i) =>
             `<label class="check"><input type="checkbox" name="site" value="${esc(s.id)}"${i === 0 || sites.length === 1 ? " checked" : ""}${s.role === "viewer" ? " data-viewer" : ""}> ${esc(s.name)}${s.role === "viewer" ? ' <span class="meta">(you can only read here)</span>' : ""}</label>`,

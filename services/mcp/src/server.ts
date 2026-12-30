@@ -60,6 +60,7 @@ function itemView(item: Item, baseUrl: string) {
         }
       : undefined,
     counts: item.counts,
+    last_user_message_at: item.lastUserMessageAt,
     createdAt: item.createdAt,
     updatedAt: item.updatedAt,
     portal: `${baseUrl}/board/#/sites/${encodeURIComponent(item.siteId)}/items/${encodeURIComponent(item.id)}`,
@@ -135,13 +136,15 @@ export function createMcpServer(p: AgentPrincipal, { svc, captures, baseUrl }: M
   }
 
   /** A question by "Q-12" (with or without a site) or by item id. */
-  async function resolveQuestion(questionId: string, site?: string) {
-    const all = await svc.decisions(p, { questionsOnly: true, site });
-    const m = /^Q-?(\d+)$/i.exec(questionId.trim());
-    const hits = all.filter((d) => (m ? d.item.number === Number(m[1]) : d.item.id === questionId));
+  async function resolveQuestion(questionId: string, site?: string, scope: "read" | "decide" = "read") {
+    const hits = findQuestions(await svc.decisions(p, { questionsOnly: true, site }, scope), questionId);
     if (!hits.length) throw new HttpError(404, "not_found", `No question ${questionId}.`);
     if (hits.length > 1) throw new HttpError(400, "ambiguous", `${questionId} exists on more than one site; pass site.`);
     return hits[0]!;
+  }
+  function findQuestions<D extends { item: Item }>(all: D[], questionId: string): D[] {
+    const m = /^Q-?(\d+)$/i.exec(questionId.trim());
+    return all.filter((d) => (m ? d.item.number === Number(m[1]) : d.item.id === questionId));
   }
 
   const questionView = (d: { site: { id: string; name: string }; item: Item }) => {
@@ -152,6 +155,7 @@ export function createMcpServer(p: AgentPrincipal, { svc, captures, baseUrl }: M
       site: d.site,
       question: q.question,
       asker: q.asker,
+      related_items: d.item.links,
       blocking: q.blocking,
       status: q.status,
       asked_at: d.item.createdAt,
@@ -167,8 +171,8 @@ export function createMcpServer(p: AgentPrincipal, { svc, captures, baseUrl }: M
 
   server.registerTool(
     "list_sites",
-    { description: "The sites you can see, with item counts by status.", inputSchema: {}, annotations: { readOnlyHint: true } },
-    run(async () => json((await svc.mySites(p, true)).map((s) => ({ id: s.id, name: s.name, role: s.role, origins: s.origins, counts: s.counts })))),
+    { description: "The sites you can see, with item counts by status. auto_approve: true means a reply to a site user is sent at once, with no person's check.", inputSchema: {}, annotations: { readOnlyHint: true } },
+    run(async () => json((await svc.mySites(p, true)).map((s) => ({ id: s.id, name: s.name, role: s.role, origins: s.origins, auto_approve: svc.autoApproves(s), counts: s.counts })))),
   );
 
   // ---- site setup (scope "sites"): what the install-sdk skill uses to put the widget on a site.
@@ -220,7 +224,7 @@ export function createMcpServer(p: AgentPrincipal, { svc, captures, baseUrl }: M
     "get_install_kit",
     {
       description:
-        "Everything needed to put the widget on a site: its id, allowed origins, the script tag, the host token route contract and the Node SDK's URL. Read-only.",
+        "Everything needed to put the widget on a site: its id, allowed origins, the script tag, the host token route contract, the Node SDK's URL and the module for static sites. Read-only.",
       inputSchema: { site },
       annotations: { readOnlyHint: true },
     },
@@ -232,11 +236,18 @@ export function createMcpServer(p: AgentPrincipal, { svc, captures, baseUrl }: M
         origins: s.origins,
         annotatie_base: baseUrl,
         script_tag: `<script src="${baseUrl}/sdk/v1/annotatie.js" data-site="${s.id}" data-token-url="/annotatie/token" async></script>`,
-        node_sdk: { url: `${baseUrl}/sdk/v1/annotatie-node.mjs`, note: "One file, node:crypto only, no dependencies. Vendor it into the host's repository." },
+        node_sdk: { url: `${baseUrl}/sdk/v1/annotatie-node.mjs`, note: `One file, node:crypto only, no dependencies. Vendor it into the host's repository. Always pass base: "${baseUrl}": the SDK's own default can be another deployment.` },
         host_token_route: {
           path: "GET /annotatie/token (same origin as the page, behind the host's own sign-in)",
           returns: '{ "access_token": "...", "expires_in": 300 } with Cache-Control: no-store, or 401/403 for anyone who may not report',
           how: `Sign a 60-second EdDSA JWS (header alg EdDSA, typ JWT, kid) with claims iss=<site_id>, sub=<host user id>, name, email (optional), aud=${baseUrl}/oauth/token, iat, exp=iat+60, jti (random), then POST grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=<jws> to ${baseUrl}/oauth/token and return its access_token and expires_in.`,
+        },
+        static_site: {
+          when: "No server-rendered pages, and the sign-in is a bearer token held in the browser: use this in place of the script tag.",
+          module_url: `${baseUrl}/sdk/v1/annotatie-widget.mjs`,
+          example: `const { start } = await import("${baseUrl}/sdk/v1/annotatie-widget.mjs");\nstart({ siteId: "${s.id}", getToken });`,
+          get_token:
+            "An async function that calls your own API with the person's session. That route does what host_token_route.how says, behind the API's own sign-in. Return its { access_token, expires_in }; return null on 401 or 403 (nothing is drawn); throw when the API could not be reached. start resolves to null or to an object whose stop() removes the widget: call it on sign out.",
         },
         rules: [
           "Emit the script tag only for signed-in users the host permits to report; everyone else's page carries no trace of Annotatie.",
@@ -371,13 +382,13 @@ export function createMcpServer(p: AgentPrincipal, { svc, captures, baseUrl }: M
     "get_changes",
     {
       description:
-        "Everything that changed on your sites since a cursor: new reports and messages, drafts published or rejected, statuses, questions asked, answered or withdrawn. Save the cursor and pass it next time.",
+        "Everything that changed on your sites since a cursor: new reports and messages, drafts published or rejected, statuses, questions asked, answered or withdrawn. via says how each was made: portal, agent, token or widget. A change is given about 20 seconds after it is made, so that none is ever skipped. Save the cursor and pass it next time. A site you gain later starts from your cursor: list its items once.",
       inputSchema: { since: z.string().optional().describe("The cursor from the last call; omit for everything."), limit: z.number().int().min(1).max(500).optional() },
       annotations: { readOnlyHint: true },
     },
     run(async (a) => {
       const { events, cursor } = await svc.changes(p, a.since, a.limit ?? 100);
-      return json({ cursor, events: events.map((e) => ({ id: e.id, at: e.at, type: e.type, site: e.siteId, item: e.itemId, message: e.messageId, actor: e.actor, detail: e.detail })) });
+      return json({ cursor, events: events.map((e) => ({ id: e.id, at: e.at, type: e.type, site: e.siteId, item: e.itemId, message: e.messageId, actor: e.actor, via: e.via?.kind, detail: e.detail })) });
     }),
   );
 
@@ -484,7 +495,7 @@ export function createMcpServer(p: AgentPrincipal, { svc, captures, baseUrl }: M
   server.registerTool(
     "get_answers",
     {
-      description: "Answers to questions asked with ask_reviewer: by question ids, by asker, or everything answered since a cursor. Returns the next cursor.",
+      description: "Answers to questions asked with ask_reviewer: by question ids, by asker, or everything answered since a cursor (by question id at once, otherwise about 20 seconds after). An id that isn't on your sites is listed in not_found, and a number that two sites have in ambiguous: ask again with its site or item id. Returns the next cursor.",
       inputSchema: {
         question_ids: z.array(z.string()).max(50).optional(),
         asker: z.string().optional(),
@@ -494,21 +505,33 @@ export function createMcpServer(p: AgentPrincipal, { svc, captures, baseUrl }: M
       annotations: { readOnlyHint: true },
     },
     run(async (a) => {
+      const settled = svc.settledAt().toISOString();
       let qs = await svc.decisions(p, { questionsOnly: true, site: a.site, asker: a.asker });
+      const notFound: string[] = [];
+      const ambiguous: string[] = [];
       if (a.question_ids?.length) {
-        const wanted = await Promise.all(a.question_ids.map((q) => resolveQuestion(q, a.site)));
-        const ids = new Set(wanted.map((w) => w.item.id));
-        qs = qs.filter((q) => ids.has(q.item.id));
+        const wanted = new Set(
+          a.question_ids.flatMap((id) => {
+            const hits = findQuestions(qs, id);
+            if (hits.length === 1) return hits;
+            (hits.length ? ambiguous : notFound).push(id);
+            return [];
+          }),
+        );
+        qs = qs.filter((q) => wanted.has(q));
       }
       const done = qs.filter((q) => q.item.decision!.status !== "waiting");
-      const at = (q: (typeof qs)[number]) => q.item.decision!.answer?.at ?? q.item.updatedAt;
-      const fresh = a.since ? done.filter((q) => at(q) > a.since!) : done;
+      const at = (q: (typeof qs)[number]) => q.item.answeredAt ?? q.item.updatedAt;
+      const fresh = a.question_ids?.length ? done : done.filter((q) => (!a.since || at(q) > a.since) && at(q) <= settled);
       fresh.sort((x, y) => at(x).localeCompare(at(y)));
-      const cursor = fresh.length ? at(fresh[fresh.length - 1]!) : (a.since ?? "");
+      // Asked by id, the cursor stays: moving it to these answers could pass another question's.
+      const cursor = (a.question_ids?.length ? undefined : fresh.map(at).pop()) ?? a.since ?? "";
       return json({
         cursor,
         answers: fresh.map(questionView),
         ...(a.question_ids?.length ? { still_waiting: qs.filter((q) => q.item.decision!.status === "waiting").map((q) => `Q-${q.item.number}`) } : {}),
+        ...(notFound.length ? { not_found: notFound } : {}),
+        ...(ambiguous.length ? { ambiguous } : {}),
       });
     }),
   );
@@ -530,7 +553,7 @@ export function createMcpServer(p: AgentPrincipal, { svc, captures, baseUrl }: M
       inputSchema: { question_id: z.string(), reason: z.string().max(1000).optional(), site: z.string().optional() },
     },
     run(async (a) => {
-      const q = await resolveQuestion(a.question_id, a.site);
+      const q = await resolveQuestion(a.question_id, a.site, "decide");
       const it = await svc.withdrawQuestion(p, q.site.id, q.item.id, a.reason);
       return json(questionView({ site: q.site, item: it }));
     }),

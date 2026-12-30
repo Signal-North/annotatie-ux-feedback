@@ -221,6 +221,8 @@ export function createApp(deps: AppDeps) {
     const w = widget(p);
     return captureView(w, w.siteId, i!, f!);
   });
+  on("GET", "/api/w/updates", (_c, _p, p) => svc.updatesFor(widget(p)));
+  on("POST", "/api/w/updates/seen", (c, _p, p) => svc.markUpdatesSeen(widget(p), c.body).then(() => null));
 
   async function captureView(p: PersonPrincipal | WidgetPrincipal, siteId: string, itemId: string, f: string): Promise<unknown> {
     const { file } = await svc.captureFor(p, siteId, itemId, f);

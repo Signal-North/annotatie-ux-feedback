@@ -82,6 +82,8 @@ jobs:
           OPT_route53_zone: ${{ vars.ROUTE53_ZONE }}
           OPT_cloudfront_free_plan: ${{ vars.CLOUDFRONT_FREE_PLAN }}
           OPT_cloudfront_free_plan_layout: ${{ vars.CLOUDFRONT_FREE_PLAN_LAYOUT }}
+          # A public repository's logs are public. As a repository secret (both workflows see it) the address is masked in them. With no secret, the variable is used and shown, as before.
+          ALARM_EMAIL: ${{ secrets.ALARM_EMAIL || vars.ALARM_EMAIL }}
         run: |
           opt=()
           for v in cloudflare_zone route53_zone cloudfront_free_plan cloudfront_free_plan_layout; do
@@ -95,7 +97,7 @@ jobs:
             -var "aws_region=${{ vars.AWS_REGION }}" \
             -var "domain_name=${{ vars.DOMAIN_NAME }}" \
             -var "build_sha=${{ github.sha }}" \
-            -var "alarm_email=${{ vars.ALARM_EMAIL }}" \
+            -var "alarm_email=$ALARM_EMAIL" \
             "${opt[@]}"
           tofu show -json tfplan > plan.json
 
@@ -142,8 +144,9 @@ jobs:
           hdr=$(curl -s -o /dev/null -D - -X POST -H 'content-type: application/json' -d '{}' "$BASE/mcp")
           echo "$hdr" | grep -qi '^HTTP/[0-9.]* 401'
           echo "$hdr" | grep -qi 'www-authenticate: Bearer resource_metadata='
-          # P4: the widget script
+          # P4: the widget script, the widget module and the Node SDK
           curl -fsS -o /dev/null "$BASE/sdk/v1/annotatie.js"
+          curl -fsS -o /dev/null "$BASE/sdk/v1/annotatie-widget.mjs"
           curl -fsS -o /dev/null "$BASE/sdk/v1/annotatie-node.mjs"
           # Origin lock (origin_lock): the raw execute-api endpoint refuses what did not come through CloudFront
           if [ "$ORIGIN_LOCK" = "true" ]; then

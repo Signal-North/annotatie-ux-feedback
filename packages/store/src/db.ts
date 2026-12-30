@@ -5,6 +5,7 @@
 //   SITE#s / MEMBER#u          membership      USER#u / SITE#s           the same, from the user's side
 //   SITE#s / ITEM#i            item            ITEM#i / MSG#m            message
 //   SITE#s / LOG#e             log event       SITE#s / INVITE#id        invite (listing)
+//   SITE#s / SITEUSER#h        host-site user: when last shown updates, and the first-use explanation
 //   USER#u / META              team user       EMAIL#e / META            email → user
 //   USER#u / PASSKEY#c         passkey         PASSKEY#c / META          credential → user
 //   USER#u / RECOVERY#h        recovery code   INVITE#h / META           invite by token hash
@@ -60,13 +61,12 @@ export class Db {
   }
 
   async put(item: Rec, opts: { ifNotExists?: boolean } = {}): Promise<void> {
-    await this.doc.send(
-      new PutCommand({
-        TableName: this.table,
-        Item: item,
-        ...(opts.ifNotExists ? { ConditionExpression: "attribute_not_exists(pk)" } : {}),
-      }),
-    );
+    const put = new PutCommand({
+      TableName: this.table,
+      Item: item,
+      ...(opts.ifNotExists ? { ConditionExpression: "attribute_not_exists(pk)" } : {}),
+    });
+    await whenFree(() => this.doc.send(put));
   }
 
   /** Put only if absent. Returns false if it already existed. */
@@ -136,23 +136,22 @@ export class Db {
     if (sets.length) parts.push(`SET ${sets.join(", ")}`);
     if (removes.length) parts.push(`REMOVE ${removes.join(", ")}`);
     if (adds.length) parts.push(`ADD ${adds.join(", ")}`);
-    const r = await this.doc.send(
-      new UpdateCommand({
-        TableName: this.table,
-        Key: { pk, sk },
-        UpdateExpression: parts.join(" "),
-        ExpressionAttributeNames: names,
-        ...(Object.keys(values).length ? { ExpressionAttributeValues: values } : {}),
-        ConditionExpression: opts.condition ?? "attribute_exists(pk)",
-        ReturnValues: "ALL_NEW",
-      }),
-    );
+    const update = new UpdateCommand({
+      TableName: this.table,
+      Key: { pk, sk },
+      UpdateExpression: parts.join(" "),
+      ExpressionAttributeNames: names,
+      ...(Object.keys(values).length ? { ExpressionAttributeValues: values } : {}),
+      ConditionExpression: opts.condition ?? "attribute_exists(pk)",
+      ReturnValues: "ALL_NEW",
+    });
+    const r = await whenFree(() => this.doc.send(update));
     return r.Attributes as T;
   }
 
   async query<T = Rec>(
     pk: string,
-    opts: { prefix?: string; after?: string; before?: string; limit?: number; descending?: boolean } = {},
+    opts: { prefix?: string; after?: string; before?: string; limit?: number; descending?: boolean; consistent?: boolean } = {},
   ): Promise<T[]> {
     const out: T[] = [];
     let start: Record<string, unknown> | undefined;
@@ -180,6 +179,7 @@ export class Db {
           ExpressionAttributeNames: names,
           ExpressionAttributeValues: values,
           ScanIndexForward: !opts.descending,
+          ConsistentRead: opts.consistent ?? false,
           ExclusiveStartKey: start,
           ...(opts.limit ? { Limit: opts.limit + 2 } : {}),
         }),
@@ -196,7 +196,7 @@ export class Db {
   }
 
   async transact(items: NonNullable<TransactWriteCommandInput["TransactItems"]>): Promise<void> {
-    await this.doc.send(new TransactWriteCommand({ TransactItems: items }));
+    await whenFree(() => this.doc.send(new TransactWriteCommand({ TransactItems: items })));
   }
 
   async deleteMany(keys: Array<{ pk: string; sk: string }>): Promise<void> {
@@ -213,7 +213,26 @@ export class Db {
 
 export function isConditionFailure(e: unknown): boolean {
   const name = (e as { name?: string })?.name ?? "";
-  return name === "ConditionalCheckFailedException" || name === "TransactionCanceledException";
+  return name === "ConditionalCheckFailedException" || cancelledFor(e, "ConditionalCheckFailed");
+}
+
+/** A write refused because another to the same record was under way saved nothing: it is sent again, for up to 1.5 seconds. */
+export async function whenFree<T>(send: () => Promise<T>): Promise<T> {
+  for (let wait = 50; ; wait *= 2) {
+    try {
+      return await send();
+    } catch (e) {
+      const busy = (e as { name?: string })?.name === "TransactionConflictException" || (cancelledFor(e, "TransactionConflict") && !isConditionFailure(e));
+      if (!busy || wait > 800) throw e;
+      await new Promise((r) => setTimeout(r, wait));
+    }
+  }
+}
+
+/** Was a transaction refused for this reason? */
+function cancelledFor(e: unknown, code: string): boolean {
+  const x = e as { name?: string; CancellationReasons?: Array<{ Code?: string }> } | undefined;
+  return x?.name === "TransactionCanceledException" && !!x.CancellationReasons?.some((r) => r.Code === code);
 }
 
 /** Strip the key attributes from a record. */

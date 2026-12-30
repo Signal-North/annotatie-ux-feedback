@@ -47,10 +47,10 @@ Discovery: `BASE/.well-known/oauth-authorization-server`, `BASE/.well-known/open
 | `POST /api/sites/{s}/items/{i}/answer` | `{ option?, text? }` (one is required; `text` required when there are no options) → `Item` | member+ |
 | `GET /api/sites/{s}/items/{i}/capture/{file}` | `file` = `page`, `pageMarked`, `closeup` → `{ url }` (presigned GET, 5 min); `html` → the page copy as `text/html` (rendered by the portal only in `<iframe sandbox srcdoc>`) | viewer+ |
 | `GET /api/sites/{s}/log?before=` | → `{ events: LogEvent[] }` newest first | owner |
-| `GET /api/tokens` | → `{ tokens: PersonalAccessToken[] }` | any |
-| `POST /api/tokens` | `{ name, sites, scopes, expiresInDays (1-365) }` → `{ token: "ann_pat_…" (shown once), pat: PersonalAccessToken }` | any (sites must be the caller's, member+) |
+| `GET /api/tokens` | → `{ tokens: PersonalAccessToken[] }`. With `allSites: true`, `sites` is empty and not used | any |
+| `POST /api/tokens` | `{ name, sites, scopes, expiresInDays (1-365) }`, or `allSites: true` (the boolean) in place of `sites` for every site the caller belongs to, now and later → `{ token: "ann_pat_…" (shown once), pat: PersonalAccessToken }` | any (sites must be the caller's, member+; `allSites` needs member+ on at least one site) |
 | `DELETE /api/tokens/{id}` | → 204 | owner of the token |
-| `GET /api/agents` | → `{ agents: AgentGrant[] }` (OAuth-connected agent clients) | any |
+| `GET /api/agents` | → `{ agents: AgentGrant[] }` (OAuth-connected agent clients). `allSites: true` when the person ticked all their sites on the consent screen; `sites` is then empty and not used | any |
 | `DELETE /api/agents/{grantId}` | → 204 (revokes every token of that grant) | any (own) |
 | `GET /api/me/passkeys` | → `{ passkeys: Passkey[] }` | any |
 | `POST /api/me/passkeys/options` | → WebAuthn creation options (JSON) | any |
@@ -80,6 +80,8 @@ its `releaseAt`.
 | `POST /api/w/items/{i}/messages` | `{ body }` (≤ 5,000 characters) → `Message` (on a resolved or closed report, it opens again) |
 | `POST /api/w/items/{i}/close` | → `Item` with `status=closed`. The reporter confirms a `resolved` report is sorted; only their own report; `409 not_resolved` otherwise |
 | `GET /api/w/items/{i}/capture/{file}` | as the portal route (C5: every site user sees captures) |
+| `GET /api/w/updates` | → `{ user, asAt, since, intro, updates: ReportUpdate[] }`. `user` is the caller's id. What changed on the caller's own reports since `since` (when they were last shown updates; the first call sets it to now) and up to `asAt` (10 seconds ago, or `since` when that is later; anything newer is told at the next check): replies they can now see from anyone else, and a report marked `resolved` (from 10 seconds after, when it can no longer be undone) or `in_progress`. Each `ReportUpdate` is `{ item: Item, replies, authors, latest?: { author, body, at }, status?: "resolved" \| "in_progress", at }`; `latest.body` is one line of at most 280 characters. `intro` is true until the first-use explanation has been shown, while the caller has no reports |
+| `POST /api/w/updates/seen` | `{ asAt, intro?, user? }` → `204`. The updates read at `asAt` (and, with `intro: true`, the first-use explanation) were shown; `since` moves forward to `asAt`, never back and never past now. `user` is the id of the person they were shown to: when it is not the caller, nothing changes |
 
 Item fields a widget never receives: `log`, `via`, `decision` of internal items, `counts.drafts`.
 Only `kind = report` items are returned to the widget.

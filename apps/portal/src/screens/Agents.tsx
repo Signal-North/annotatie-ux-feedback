@@ -25,10 +25,11 @@ export function AgentsScreen() {
   const agentsQ = useLoad(() => api.agents(), []);
   const tokensQ = useLoad(() => api.tokens(), []);
   const [revoke, setRevoke] = useState<{ kind: "agent" | "token"; id: string; name: string } | null>(null);
-  const [make, setMake] = useState<{ name: string; sites: string[]; scopes: AgentScope[]; days: number; err?: string; busy?: boolean; token?: string } | null>(null);
+  const [make, setMake] = useState<{ name: string; sites: string[]; allSites: boolean; scopes: AgentScope[]; days: number; err?: string; busy?: boolean; token?: string } | null>(null);
   const sites = me?.sites ?? [];
   const usable = sites.filter((s) => s.role === "owner" || s.role === "member");
   const siteNames = (ids: string[]) => ids.map((id) => sites.find((s) => s.id === id)?.name ?? "a site you left").join(", ");
+  const siteText = (r: { sites?: string[]; allSites?: boolean }) => (r.allSites ? "All your sites, including new ones" : siteNames(r.sites ?? []) || "No sites");
   const scopes = (xs: string[]) => xs.map((x) => SCOPE_SHORT[x] ?? x).join(", ");
 
   const doRevoke = async () => {
@@ -51,11 +52,11 @@ export function AgentsScreen() {
   const create = async () => {
     if (!make) return;
     if (!make.name.trim()) return setMake({ ...make, err: "Give the token a name" });
-    if (!make.sites.length) return setMake({ ...make, err: "Choose at least one site" });
+    if (!make.allSites && !make.sites.length) return setMake({ ...make, err: "Choose at least one site" });
     if (!make.scopes.includes("read")) return setMake({ ...make, err: "Every token can read" });
     setMake({ ...make, busy: true, err: undefined });
     try {
-      const r = await api.createToken({ name: make.name.trim(), sites: make.sites, scopes: make.scopes, expiresInDays: make.days });
+      const r = await api.createToken({ name: make.name.trim(), ...(make.allSites ? { allSites: true } : { sites: make.sites }), scopes: make.scopes, expiresInDays: make.days });
       setMake({ ...make, busy: false, token: r.token });
       tokensQ.reload();
     } catch (e) {
@@ -76,7 +77,7 @@ export function AgentsScreen() {
               <b>{a.clientName}</b>
               <br />
               <span class="meta">
-                {siteNames(a.sites)} · {scopes(a.scopes)} · {a.lastUsedAt ? `last used ${ago(a.lastUsedAt)}` : `connected ${date(a.createdAt)}`}
+                {siteText(a)} · {scopes(a.scopes)} · {a.lastUsedAt ? `last used ${ago(a.lastUsedAt)}` : `connected ${date(a.createdAt)}`}
               </span>
             </div>
             <button class="btn danger" type="button" onClick={() => setRevoke({ kind: "agent", id: a.grantId, name: a.clientName })}>
@@ -98,7 +99,7 @@ export function AgentsScreen() {
               <b>{t.name}</b>
               <br />
               <span class="meta">
-                {siteNames(t.sites)} · {scopes(t.scopes)} · expires {date(t.expiresAt)}
+                {siteText(t)} · {scopes(t.scopes)} · expires {date(t.expiresAt)}
                 {t.lastUsedAt ? ` · last used ${ago(t.lastUsedAt)}` : " · not used yet"}
               </span>
             </div>
@@ -113,7 +114,7 @@ export function AgentsScreen() {
           class="btn primary"
           type="button"
           disabled={!usable.length}
-          onClick={() => setMake({ name: "", sites: usable.length === 1 ? [usable[0]!.id] : [], scopes: ["read", "reply"], days: 90 })}
+          onClick={() => setMake({ name: "", sites: usable.length === 1 ? [usable[0]!.id] : [], allSites: false, scopes: ["read", "reply"], days: 90 })}
         >
           Make a token
         </button>
@@ -163,7 +164,7 @@ export function AgentsScreen() {
           (make.token ? (
             <>
               <p>
-                <b>Copy it now.</b> It isn't shown again. Anyone with it can act as you on {siteNames(make.sites)}.
+                <b>Copy it now.</b> It isn't shown again. Anyone with it can act as you on {make.allSites ? "all your sites, including new ones" : siteNames(make.sites)}.
               </p>
               <code class="secret" data-testid="new-token">
                 {make.token}
@@ -185,11 +186,15 @@ export function AgentsScreen() {
               </div>
               <fieldset class="check-list">
                 <legend>Sites</legend>
+                <label class="check">
+                  <input type="checkbox" checked={make.allSites} onChange={(e) => setMake({ ...make, allSites: e.currentTarget.checked })} /> All my sites, including ones I add later
+                </label>
                 {usable.map((s) => (
                   <label class="check" key={s.id}>
                     <input
                       type="checkbox"
                       checked={make.sites.includes(s.id)}
+                      disabled={make.allSites}
                       onChange={(e) => setMake({ ...make, sites: e.currentTarget.checked ? [...make.sites, s.id] : make.sites.filter((x) => x !== s.id) })}
                     />{" "}
                     {s.name}
